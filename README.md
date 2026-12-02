@@ -10,12 +10,24 @@ it has no tiles, cars or map sections and uses a different font layout.
 
 ## Status
 
-Scaffold only at the moment. The viewer will be built in phases:
+Phase 1 is implemented. The viewer can:
 
-1. Load a `.sty` file and show its section inventory.
-2. Browse the fonts and their glyphs, including `fstyle.sty`'s 14 fonts.
-3. Inspect sprites and palettes.
-4. Preview text with the original bitmap fonts.
+- load a `.sty` file from the command line, a path field, or drag-and-drop;
+- show the file header, section inventory, sprite ranges, fonts and palette
+  summary;
+- list the fonts in a file, including `fstyle.sty`'s 14 fonts;
+- display a font's glyph grid over a transparency checkerboard;
+- inspect a selected glyph's character, sprite index, dimensions, source
+  offset, palette and a zoomed preview;
+- hide empty glyph slots and handle one-glyph fonts or styles without tiles
+  without failing.
+
+Planned next:
+
+1. Browse the 44 non-font sprites in `fstyle.sty`.
+2. Browse physical and virtual palettes.
+3. Preview text with the original bitmap fonts.
+4. Add font-sheet export and polish.
 
 ## Requirements
 
@@ -49,8 +61,19 @@ cargo install --path . --locked
 sty-viewer "/path/to/GTA2/data/fstyle.sty"
 ```
 
-You can also launch it without an argument and choose a file in the app once
-the file-picker support is added.
+If `~/.cargo/bin` is not on your `PATH` (as on the development Mac), use the
+full path or add Cargo's bin directory to the shell:
+
+```sh
+~/.cargo/bin/sty-viewer "/path/to/GTA2/data/fstyle.sty"
+
+# or, for the current shell:
+export PATH="$HOME/.cargo/bin:$PATH"
+```
+
+You can also launch it without an argument, type a path into the field at the
+top, or drag a `.sty` file onto the window. If a local `data/fstyle.sty` exists,
+the viewer loads it automatically when no argument is given.
 
 ## Data policy
 

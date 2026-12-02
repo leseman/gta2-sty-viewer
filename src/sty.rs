@@ -1,0 +1,664 @@
+//! GTA2 STY style-file parser.
+//!
+//! This is a deliberately small, read-only parser for the parts of the format
+//! that the viewer needs: sections, palettes, sprites, fonts and glyph
+//! decoding. It is based on the reverse-engineered layout used by the GTA2
+//! frontend file `fstyle.sty`, but it does not require the city-style sections
+//! (`TILE`, `SPEC`, `CARI`, ...) to be present.
+//!
+//! File layout:
+//!
+//! ```text
+//! header:  "GBST" (4 bytes) + version (u16 little-endian)
+//! section: type (4 bytes) + size (u32 little-endian) + data (size bytes)
+//! ```
+//!
+//! Sprite pixels are 8-bit indices into a virtual palette. `PALB` stores
+//! palette counts, `PALX` maps virtual palettes to physical palettes and
+//! `PPAL` stores the physical palettes as BGRA columns in 64 KiB pages.
+
+/// One section of a STY file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StySection {
+    pub section_type: [u8; 4],
+    pub data: Vec<u8>,
+}
+
+impl StySection {
+    /// The section name as text, e.g. `PPAL` or `FONB`.
+    pub fn name(&self) -> String {
+        String::from_utf8_lossy(&self.section_type).into_owned()
+    }
+}
+
+/// One font of the `FONB` section.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StyFontInfo {
+    /// First glyph sprite of the font, relative to the font sprite range.
+    pub base: u16,
+    /// Number of glyph sprites in the font.
+    pub size: u16,
+}
+
+/// One `SPRX` sprite-table entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpriteEntry {
+    /// Offset of the first pixel row in `SPRG`.
+    pub data_ptr: usize,
+    pub width: u16,
+    pub height: u16,
+}
+
+impl SpriteEntry {
+    pub fn is_empty(&self) -> bool {
+        self.width == 0 || self.height == 0
+    }
+}
+
+/// A decoded sprite: RGBA8 pixels, top row first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StySprite {
+    pub width: u16,
+    pub height: u16,
+    /// `width * height * 4` bytes in RGBA order.
+    pub pixels: Vec<u8>,
+}
+
+impl StySprite {
+    /// Whether the decoded sprite contains at least one opaque pixel.
+    pub fn has_visible_pixels(&self) -> bool {
+        self.pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|pixel| pixel[3] != 0)
+    }
+}
+
+/// Palette lookup data extracted from `PALB`, `PALX` and `PPAL`.
+#[derive(Debug, Clone)]
+pub struct PaletteData {
+    /// Palette counts from `PALB`, in file order.
+    pub counts: [u16; 8],
+    /// Cumulative palette bases computed from `counts`.
+    pub bases: [u16; 8],
+    /// `PALX`: virtual palette -> physical palette number.
+    pub phys_palette: Vec<u16>,
+    /// `PPAL`: physical palette page data.
+    pub ppal: Vec<u8>,
+}
+
+impl PaletteData {
+    /// The virtual palette base used by ordinary sprites.
+    pub fn sprite_base(&self) -> u16 {
+        self.bases[1]
+    }
+
+    /// The physical palette for a virtual palette number.
+    pub fn physical_palette(&self, virtual_palette: u16) -> Option<u16> {
+        self.phys_palette.get(virtual_palette as usize).copied()
+    }
+
+    /// Read one RGB colour from a physical palette.
+    pub fn colour(&self, physical_palette: u16, colour: usize) -> [u8; 3] {
+        physical_colour(&self.ppal, physical_palette as usize, colour)
+    }
+
+    /// Build all 256 RGB colours of a virtual palette.
+    pub fn rgb_palette(&self, virtual_palette: u16) -> [[u8; 3]; 256] {
+        let mut palette = [[0u8; 3]; 256];
+        let Some(physical) = self.physical_palette(virtual_palette) else {
+            return palette;
+        };
+        for (index, colour) in palette.iter_mut().enumerate() {
+            *colour = self.colour(physical, index);
+        }
+        palette
+    }
+}
+
+/// The characters of the game's extended character set and their glyph index.
+///
+/// Glyphs 0-93 are printable ASCII from `!` (0) to `~` (93). Glyph 94 is
+/// unused. Glyphs 95-143 are the extended characters below.
+pub const FONT_CHARSET: &[(char, u16)] = &[
+    ('À', 95),
+    ('Á', 96),
+    ('Â', 97),
+    ('Ä', 98),
+    ('Æ', 99),
+    ('Ç', 100),
+    ('È', 101),
+    ('É', 102),
+    ('Ê', 103),
+    ('Ë', 104),
+    ('Ì', 105),
+    ('Í', 106),
+    ('Î', 107),
+    ('Ï', 108),
+    ('Ò', 109),
+    ('Ó', 110),
+    ('Ô', 111),
+    ('Ö', 112),
+    ('Ù', 113),
+    ('Ú', 114),
+    ('Û', 115),
+    ('Ü', 116),
+    ('ß', 117),
+    ('à', 118),
+    ('á', 119),
+    ('â', 120),
+    ('ä', 121),
+    ('æ', 122),
+    ('ç', 123),
+    ('è', 124),
+    ('é', 125),
+    ('ê', 126),
+    ('ë', 127),
+    ('ì', 128),
+    ('í', 129),
+    ('î', 130),
+    ('ï', 131),
+    ('ò', 132),
+    ('ó', 133),
+    ('ô', 134),
+    ('ö', 135),
+    ('ù', 136),
+    ('ú', 137),
+    ('û', 138),
+    ('ü', 139),
+    ('Ñ', 140),
+    ('ñ', 141),
+    ('¿', 142),
+    ('¡', 143),
+];
+
+/// The character displayed in a glyph slot, when there is one.
+pub fn char_for_glyph(glyph: usize) -> Option<char> {
+    match glyph {
+        0..=93 => char::from_u32(glyph as u32 + 33),
+        94 => None,
+        _ => FONT_CHARSET
+            .iter()
+            .find(|(_, index)| *index as usize == glyph)
+            .map(|(ch, _)| *ch),
+    }
+}
+
+/// The glyph index of a character in the game character set.
+#[allow(dead_code)] // Used by the text preview planned for Phase 2.
+pub fn glyph_for_char(ch: char) -> Option<usize> {
+    if ch.is_ascii() {
+        (ch as u32).checked_sub(33).map(|glyph| glyph as usize)
+    } else {
+        FONT_CHARSET
+            .iter()
+            .find(|(candidate, _)| *candidate == ch)
+            .map(|(_, glyph)| *glyph as usize)
+    }
+}
+
+/// A parsed STY file.
+#[derive(Debug, Clone)]
+pub struct StyFile {
+    pub version: u16,
+    pub sections: Vec<StySection>,
+}
+
+impl StyFile {
+    /// Parse the STY sections from raw file data.
+    pub fn parse(data: &[u8]) -> Result<Self, String> {
+        if data.len() < 6 || &data[0..4] != b"GBST" {
+            return Err("Not a valid STY file (missing GBST magic)".to_string());
+        }
+
+        let version = u16::from_le_bytes([data[4], data[5]]);
+        let mut sections = Vec::new();
+        let mut offset = 6;
+
+        while offset + 8 <= data.len() {
+            let section_type = [
+                data[offset],
+                data[offset + 1],
+                data[offset + 2],
+                data[offset + 3],
+            ];
+            let size = u32::from_le_bytes([
+                data[offset + 4],
+                data[offset + 5],
+                data[offset + 6],
+                data[offset + 7],
+            ]) as usize;
+
+            // A zero-sized section normally marks the end of the section list.
+            if size == 0 {
+                break;
+            }
+
+            offset += 8;
+            let end = offset
+                .checked_add(size)
+                .ok_or_else(|| "STY section size overflow".to_string())?;
+            if end > data.len() {
+                return Err(format!(
+                    "Section {} exceeds the file size",
+                    String::from_utf8_lossy(&section_type)
+                ));
+            }
+
+            sections.push(StySection {
+                section_type,
+                data: data[offset..end].to_vec(),
+            });
+            offset = end;
+        }
+
+        Ok(Self { version, sections })
+    }
+
+    /// Get the first section of a given type.
+    pub fn section(&self, section_type: &[u8; 4]) -> Option<&StySection> {
+        self.sections
+            .iter()
+            .find(|section| &section.section_type == section_type)
+    }
+
+    /// The palette counts from `PALB`.
+    pub fn palette_counts(&self) -> Option<[u16; 8]> {
+        let section = self.section(b"PALB")?;
+        let mut counts = [0u16; 8];
+        for (index, count) in counts.iter_mut().enumerate() {
+            let offset = index * 2;
+            if offset + 2 > section.data.len() {
+                return None;
+            }
+            *count = u16::from_le_bytes([section.data[offset], section.data[offset + 1]]);
+        }
+        Some(counts)
+    }
+
+    /// Extract `PALB`/`PALX`/`PPAL` palette data.
+    pub fn extract_palette_data(&self) -> Option<PaletteData> {
+        let counts = self.palette_counts()?;
+        let palx = self.section(b"PALX")?;
+        let ppal = self.section(b"PPAL")?;
+
+        let mut bases = [0u16; 8];
+        let mut cumulative = 0u16;
+        for (base, count) in bases.iter_mut().zip(counts) {
+            *base = cumulative;
+            cumulative = cumulative.saturating_add(count);
+        }
+
+        let mut phys_palette = Vec::with_capacity(16384);
+        for entry in palx.data.as_chunks::<2>().0 {
+            phys_palette.push(u16::from_le_bytes([entry[0], entry[1]]));
+        }
+
+        Some(PaletteData {
+            counts,
+            bases,
+            phys_palette,
+            ppal: ppal.data.clone(),
+        })
+    }
+
+    /// The cumulative sprite category bases from `SPRB`.
+    ///
+    /// The categories are car, ped, code object, map object, user and font.
+    pub fn sprite_graphic_bases(&self) -> Option<[u16; 6]> {
+        let section = self.section(b"SPRB")?;
+        let mut counts = [0u16; 6];
+        for (index, count) in counts.iter_mut().enumerate() {
+            let offset = index * 2;
+            if offset + 2 > section.data.len() {
+                return None;
+            }
+            *count = u16::from_le_bytes([section.data[offset], section.data[offset + 1]]);
+        }
+
+        let mut bases = [0u16; 6];
+        let mut cumulative = 0u16;
+        for (base, count) in bases.iter_mut().zip(counts) {
+            *base = cumulative;
+            cumulative = cumulative.saturating_add(count);
+        }
+        Some(bases)
+    }
+
+    /// The six sprite category counts from `SPRB`.
+    pub fn sprite_graphic_counts(&self) -> Option<[u16; 6]> {
+        let section = self.section(b"SPRB")?;
+        let mut counts = [0u16; 6];
+        for (index, count) in counts.iter_mut().enumerate() {
+            let offset = index * 2;
+            if offset + 2 > section.data.len() {
+                return None;
+            }
+            *count = u16::from_le_bytes([section.data[offset], section.data[offset + 1]]);
+        }
+        Some(counts)
+    }
+
+    /// Number of entries in the `SPRX` sprite index table.
+    pub fn sprite_index_count(&self) -> usize {
+        self.section(b"SPRX")
+            .map(|section| section.data.len() / 8)
+            .unwrap_or(0)
+    }
+
+    /// The fonts declared by `FONB`.
+    pub fn fonts(&self) -> Vec<StyFontInfo> {
+        let Some(section) = self.section(b"FONB") else {
+            return Vec::new();
+        };
+        if section.data.len() < 2 {
+            return Vec::new();
+        }
+
+        let count = u16::from_le_bytes([section.data[0], section.data[1]]) as usize;
+        let mut fonts = Vec::with_capacity(count);
+        let mut base = 0u16;
+        for index in 0..count {
+            let offset = 2 + index * 2;
+            if offset + 2 > section.data.len() {
+                break;
+            }
+            let size = u16::from_le_bytes([section.data[offset], section.data[offset + 1]]);
+            fonts.push(StyFontInfo { base, size });
+            base = base.saturating_add(size);
+        }
+        fonts
+    }
+
+    /// The `SPRX` entry of a global sprite index.
+    pub fn sprite_entry(&self, index: usize) -> Option<SpriteEntry> {
+        let sprx = self.section(b"SPRX")?;
+        let offset = index.checked_mul(8)?;
+        if offset + 8 > sprx.data.len() {
+            return None;
+        }
+        let data_ptr = u32::from_le_bytes([
+            sprx.data[offset],
+            sprx.data[offset + 1],
+            sprx.data[offset + 2],
+            sprx.data[offset + 3],
+        ]) as usize;
+        Some(SpriteEntry {
+            data_ptr,
+            width: sprx.data[offset + 4] as u16,
+            height: sprx.data[offset + 5] as u16,
+        })
+    }
+
+    /// The global sprite index of a glyph in a font.
+    pub fn font_glyph_sprite_index(&self, font: usize, glyph: usize) -> Option<usize> {
+        let info = *self.fonts().get(font)?;
+        if glyph >= info.size as usize {
+            return None;
+        }
+        let font_base = self.sprite_graphic_bases()?[5] as usize;
+        Some(font_base + info.base as usize + glyph)
+    }
+
+    /// The glyph index of a character in a font.
+    #[allow(dead_code)] // Used by the text preview planned for Phase 2.
+    pub fn font_char_glyph(&self, font: usize, ch: char) -> Option<usize> {
+        let glyph = glyph_for_char(ch)?;
+        if glyph >= self.fonts().get(font)?.size as usize {
+            return None;
+        }
+        Some(glyph)
+    }
+
+    /// Decode one glyph sprite using its own sprite palette.
+    pub fn parse_font_glyph(
+        &self,
+        palettes: &PaletteData,
+        font: usize,
+        glyph: usize,
+    ) -> Option<StySprite> {
+        let sprite = self.font_glyph_sprite_index(font, glyph)?;
+        self.parse_sprite(palettes, sprite)
+    }
+
+    /// Decode one global `SPRX` sprite using its own sprite palette.
+    ///
+    /// Pixels are palette indices stored in `SPRG` with a 256-byte row stride.
+    /// Palette index 0 is transparent.
+    pub fn parse_sprite(&self, palettes: &PaletteData, index: usize) -> Option<StySprite> {
+        let entry = self.sprite_entry(index)?;
+        if entry.is_empty() {
+            return None;
+        }
+
+        let sprg = self.section(b"SPRG")?;
+        let virtual_palette = palettes.sprite_base().wrapping_add(index as u16);
+        let colours = palettes.rgb_palette(virtual_palette);
+
+        let width = entry.width as usize;
+        let height = entry.height as usize;
+        let mut pixels = vec![0u8; width * height * 4];
+        for y in 0..height {
+            let row = entry.data_ptr.checked_add(y.checked_mul(256)?)?;
+            if row.checked_add(width)? > sprg.data.len() {
+                return None;
+            }
+            for x in 0..width {
+                let colour_index = sprg.data[row + x] as usize;
+                if colour_index == 0 {
+                    continue;
+                }
+                let [red, green, blue] = colours[colour_index];
+                let destination = (y * width + x) * 4;
+                pixels[destination] = red;
+                pixels[destination + 1] = green;
+                pixels[destination + 2] = blue;
+                pixels[destination + 3] = 255;
+            }
+        }
+
+        Some(StySprite {
+            width: entry.width,
+            height: entry.height,
+            pixels,
+        })
+    }
+}
+
+/// Read one colour from a physical palette.
+///
+/// Physical palettes are 64 KiB pages of 64 palettes × 256 colours, stored
+/// colour-major: `page * 65536 + colour * 256 + palette_in_page * 4`.
+fn physical_colour(ppal: &[u8], physical_palette: usize, colour: usize) -> [u8; 3] {
+    let page = physical_palette / 64;
+    let in_page = physical_palette % 64;
+    let offset = page * 65536 + colour * 256 + in_page * 4;
+    if offset + 4 > ppal.len() {
+        return [0, 0, 0];
+    }
+    // BGRA order: byte 0 = B, byte 1 = G, byte 2 = R, byte 3 = A.
+    [ppal[offset + 2], ppal[offset + 1], ppal[offset]]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn push_section(data: &mut Vec<u8>, kind: &[u8; 4], section_data: &[u8]) {
+        data.extend_from_slice(kind);
+        data.extend_from_slice(&(section_data.len() as u32).to_le_bytes());
+        data.extend_from_slice(section_data);
+    }
+
+    fn sprite_table_entry(data_ptr: u32, width: u8, height: u8) -> [u8; 8] {
+        [
+            data_ptr as u8,
+            (data_ptr >> 8) as u8,
+            (data_ptr >> 16) as u8,
+            (data_ptr >> 24) as u8,
+            width,
+            height,
+            0,
+            0,
+        ]
+    }
+
+    fn synthetic_sty() -> Vec<u8> {
+        let mut file = Vec::new();
+        file.extend_from_slice(b"GBST");
+        file.extend_from_slice(&700u16.to_le_bytes());
+
+        // One physical palette, colour 1 is red.
+        let mut ppal = vec![0u8; 65536];
+        let red_offset = 256;
+        ppal[red_offset] = 0; // B
+        ppal[red_offset + 1] = 0; // G
+        ppal[red_offset + 2] = 255; // R
+        ppal[red_offset + 3] = 255; // A
+        push_section(&mut file, b"PPAL", &ppal);
+
+        // One font sprite, at the start of the font range.
+        let mut sprb = Vec::new();
+        for count in [0u16, 0, 0, 0, 0, 1] {
+            sprb.extend_from_slice(&count.to_le_bytes());
+        }
+        push_section(&mut file, b"SPRB", &sprb);
+
+        let mut fonb = Vec::new();
+        fonb.extend_from_slice(&1u16.to_le_bytes());
+        fonb.extend_from_slice(&1u16.to_le_bytes());
+        push_section(&mut file, b"FONB", &fonb);
+
+        // Every virtual palette maps to physical palette 0.
+        push_section(&mut file, b"PALX", &vec![0u8; 32768]);
+
+        // One 1×1 glyph using palette index 1.
+        let mut sprg = vec![0u8; 256];
+        sprg[0] = 1;
+        push_section(&mut file, b"SPRG", &sprg);
+
+        push_section(&mut file, b"SPRX", &sprite_table_entry(0, 1, 1));
+
+        let mut palb = Vec::new();
+        for count in [0u16, 1, 0, 0, 0, 0, 0, 0] {
+            palb.extend_from_slice(&count.to_le_bytes());
+        }
+        push_section(&mut file, b"PALB", &palb);
+
+        file
+    }
+
+    #[test]
+    fn parses_sections_and_common_metadata() {
+        let sty = StyFile::parse(&synthetic_sty()).expect("synthetic STY should parse");
+
+        assert_eq!(sty.version, 700);
+        assert_eq!(sty.sections.len(), 7);
+        assert_eq!(sty.section(b"PPAL").unwrap().data.len(), 65536);
+        assert_eq!(sty.sprite_index_count(), 1);
+        assert_eq!(sty.sprite_graphic_bases(), Some([0, 0, 0, 0, 0, 0]));
+        assert_eq!(sty.sprite_graphic_counts(), Some([0, 0, 0, 0, 0, 1]));
+        assert_eq!(sty.fonts(), vec![StyFontInfo { base: 0, size: 1 }]);
+    }
+
+    #[test]
+    fn decodes_glyphs_with_their_own_palette() {
+        let sty = StyFile::parse(&synthetic_sty()).unwrap();
+        let palettes = sty.extract_palette_data().unwrap();
+        let glyph = sty.parse_font_glyph(&palettes, 0, 0).unwrap();
+
+        assert_eq!((glyph.width, glyph.height), (1, 1));
+        assert_eq!(glyph.pixels, vec![255, 0, 0, 255]);
+        assert!(glyph.has_visible_pixels());
+        assert!(!StySprite {
+            width: 1,
+            height: 1,
+            pixels: vec![0, 0, 0, 0],
+        }
+        .has_visible_pixels());
+        assert_eq!(sty.font_glyph_sprite_index(0, 0), Some(0));
+        assert_eq!(sty.parse_font_glyph(&palettes, 0, 1), None);
+    }
+
+    #[test]
+    fn maps_characters_to_glyphs() {
+        assert_eq!(glyph_for_char('!'), Some(0));
+        assert_eq!(glyph_for_char('A'), Some(32));
+        assert_eq!(glyph_for_char('~'), Some(93));
+        assert_eq!(glyph_for_char(' '), None);
+        assert_eq!(glyph_for_char('Ä'), Some(98));
+        assert_eq!(char_for_glyph(0), Some('!'));
+        assert_eq!(char_for_glyph(32), Some('A'));
+        assert_eq!(char_for_glyph(94), None);
+        assert_eq!(char_for_glyph(98), Some('Ä'));
+    }
+
+    #[test]
+    fn fstyle_like_layout_has_fourteen_fonts_and_no_tiles() {
+        let mut file = Vec::new();
+        file.extend_from_slice(b"GBST");
+        file.extend_from_slice(&700u16.to_le_bytes());
+
+        let mut sprb = Vec::new();
+        for count in [0u16, 0, 2, 0, 42, 1722] {
+            sprb.extend_from_slice(&count.to_le_bytes());
+        }
+        push_section(&mut file, b"SPRB", &sprb);
+
+        let sizes = [
+            140u16, 1, 1, 140, 144, 144, 144, 144, 144, 144, 144, 144, 144, 144,
+        ];
+        let mut fonb = Vec::new();
+        fonb.extend_from_slice(&(sizes.len() as u16).to_le_bytes());
+        for size in sizes {
+            fonb.extend_from_slice(&size.to_le_bytes());
+        }
+        push_section(&mut file, b"FONB", &fonb);
+
+        let sty = StyFile::parse(&file).unwrap();
+        let fonts = sty.fonts();
+        assert_eq!(fonts.len(), 14);
+        assert_eq!(fonts[0], StyFontInfo { base: 0, size: 140 });
+        assert_eq!(
+            fonts[3],
+            StyFontInfo {
+                base: 142,
+                size: 140
+            }
+        );
+        assert_eq!(
+            fonts[13],
+            StyFontInfo {
+                base: 1578,
+                size: 144
+            }
+        );
+        assert_eq!(sty.sprite_graphic_bases(), Some([0, 0, 0, 2, 2, 44]));
+        assert!(sty.section(b"TILE").is_none());
+        assert!(sty.section(b"SPEC").is_none());
+    }
+
+    #[test]
+    fn empty_and_out_of_range_sprite_entries_do_not_panic() {
+        let sty = StyFile::parse(&synthetic_sty()).unwrap();
+        let palettes = sty.extract_palette_data().unwrap();
+
+        assert!(sty.sprite_entry(1).is_none());
+        assert!(sty.parse_sprite(&palettes, 1).is_none());
+        assert!(sty.font_glyph_sprite_index(99, 0).is_none());
+        assert!(sty.parse_font_glyph(&palettes, 99, 0).is_none());
+    }
+
+    #[test]
+    fn rejects_invalid_files() {
+        assert!(StyFile::parse(b"").is_err());
+        assert!(StyFile::parse(b"NOPE\0\0").is_err());
+
+        let mut truncated = Vec::from(b"GBST");
+        truncated.extend_from_slice(&700u16.to_le_bytes());
+        truncated.extend_from_slice(b"PPAL");
+        truncated.extend_from_slice(&100u32.to_le_bytes());
+        assert!(StyFile::parse(&truncated).is_err());
+    }
+}

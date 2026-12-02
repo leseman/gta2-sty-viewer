@@ -54,14 +54,15 @@ for this file.
 
 ## Implementation phases
 
-### Phase 1 — parser + basic viewer
+### Phase 1 — parser + basic viewer (done)
 
-- Standalone `sty` module: sections, palettes, sprites, fonts, glyph decoding.
-- Load path from argv; optional drag-and-drop and path-entry field.
-- Header/section summary.
-- Font list and glyph grid with checkerboard background.
-- Selected-glyph inspector (sprite index, dimensions, character, zoom).
-- Empty glyph slots, one-glyph fonts and missing sections handled without panic.
+- [x] Standalone `sty` module: sections, palettes, sprites, fonts, glyph decoding.
+- [x] Load path from argv, path-entry field and drag-and-drop.
+- [x] Header/section summary.
+- [x] Font list and glyph grid with checkerboard background.
+- [x] Selected-glyph inspector (sprite index, dimensions, character, zoom).
+- [x] Empty glyph slots, one-glyph fonts and missing sections handled without panic.
+- [x] Unit tests use synthetic STY data, so no game assets are required.
 
 ### Phase 2 — browsing and preview
 
@@ -106,32 +107,17 @@ sty-viewer "/path/to/GTA2/data/fstyle.sty"
 
 ## GitHub checklist
 
-The machine has Homebrew and the GitHub CLI (`gh`) installed. The remaining
-steps need the user's GitHub login:
+The repository is initialized and published as a private GitHub repository:
 
-```sh
-# 1. Authenticate once (opens the browser / device flow).
-gh auth login --hostname github.com --git-protocol https --web
-
-# 2. Set the Git author from the authenticated account.
-login=$(gh api user --jq .login)
-id=$(gh api user --jq .id)
-name=$(gh api user --jq '.name // .login')
-git config user.name "$name"
-git config user.email "${id}+${login}@users.noreply.github.com"
-
-# 3. Commit the scaffold.
-git add -A
-git commit -m "Initial STY viewer scaffold"
-
-# 4. Create the repository (private first) and push.
-gh repo create sty-viewer --private --source=. --remote=origin --push
+```text
+https://github.com/leseman/sty-viewer
 ```
 
-After that:
-
-- [ ] `git ls-files` contains no game assets or binaries
-- [ ] README explains that the user must supply their own `.sty` file
+- [x] GitHub CLI authenticated as `leseman`
+- [x] Git author identity configured from the GitHub account
+- [x] Initial scaffold committed and pushed
+- [x] `git ls-files` contains no game assets or binaries
+- [x] README explains that the user must supply their own `.sty` file
 - [ ] CI passes on a clean clone
 - [ ] inspect the repository in the browser
 - [ ] optionally make the repository public after the audit:

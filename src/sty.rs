@@ -1,10 +1,10 @@
 //! GTA2 STY style-file parser.
 //!
 //! This is a deliberately small, read-only parser for the parts of the format
-//! that the viewer needs: sections, palettes, sprites, fonts and glyph
-//! decoding. It is based on the reverse-engineered layout used by the GTA2
-//! frontend file `fstyle.sty`, but it does not require the city-style sections
-//! (`TILE`, `SPEC`, `CARI`, ...) to be present.
+//! that the viewer needs: sections, palettes, tiles, sprites, fonts and glyph
+//! decoding. It supports the city-style `TILE` graphics, but does not require
+//! them or the other city-only sections (`SPEC`, `CARI`, ...) to be present,
+//! so the frontend file `fstyle.sty` remains fully supported.
 //!
 //! File layout:
 //!
@@ -16,6 +16,12 @@
 //! Sprite pixels are 8-bit indices into a virtual palette. `PALB` stores
 //! palette counts, `PALX` maps virtual palettes to physical palettes and
 //! `PPAL` stores the physical palettes as BGRA columns in 64 KiB pages.
+
+const TILE_WIDTH: usize = 64;
+const TILE_HEIGHT: usize = 64;
+const TILE_PAGE_SIZE: usize = 256 * 256;
+const TILES_PER_PAGE: usize = 16;
+const MAX_TILE_COUNT: usize = 992;
 
 /// One section of a STY file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,9 +95,19 @@ pub struct PaletteData {
 }
 
 impl PaletteData {
+    /// The virtual palette base used by tiles (zero in the shipped styles).
+    pub fn tile_base(&self) -> u16 {
+        self.bases[0]
+    }
+
     /// The virtual palette base used by ordinary sprites.
     pub fn sprite_base(&self) -> u16 {
         self.bases[1]
+    }
+
+    /// The virtual palette used by a tile index.
+    pub fn tile_virtual_palette(&self, index: usize) -> u16 {
+        self.tile_base().wrapping_add(index as u16)
     }
 
     /// The physical palette for a virtual palette number.
@@ -356,6 +372,18 @@ impl StyFile {
             .unwrap_or(0)
     }
 
+    /// Number of 64×64 tiles in complete pages of the `TILE` section.
+    ///
+    /// The shipped city styles contain 992 tiles. A missing section, as in
+    /// `fstyle.sty`, or a trailing partial page contributes no entries.
+    pub fn tile_count(&self) -> usize {
+        self.section(b"TILE")
+            .map(|section| {
+                (section.data.len() / TILE_PAGE_SIZE * TILES_PER_PAGE).min(MAX_TILE_COUNT)
+            })
+            .unwrap_or(0)
+    }
+
     /// The fonts declared by `FONB`.
     pub fn fonts(&self) -> Vec<StyFontInfo> {
         let Some(section) = self.section(b"FONB") else {
@@ -428,6 +456,53 @@ impl StyFile {
     ) -> Option<StySprite> {
         let sprite = self.font_glyph_sprite_index(font, glyph)?;
         self.parse_sprite(palettes, sprite)
+    }
+
+    /// Decode one 64×64 tile from the `TILE` section using its own palette.
+    ///
+    /// Tiles are 8-bit palette indices in 64 KiB pages. Each page is a
+    /// 256×256 image containing a 4×4 grid of tiles, so a tile's rows are
+    /// 256 bytes apart rather than 64. Palette index 0 is transparent.
+    pub fn parse_tile(&self, palettes: &PaletteData, index: usize) -> Option<StySprite> {
+        if index >= self.tile_count() {
+            return None;
+        }
+        let data = &self.section(b"TILE")?.data;
+        let page = index / TILES_PER_PAGE;
+        let in_page = index % TILES_PER_PAGE;
+        let tile_x = in_page % 4;
+        let tile_y = in_page / 4;
+        let page_offset = page.checked_mul(TILE_PAGE_SIZE)?;
+        let colours = palettes.rgb_palette(palettes.tile_virtual_palette(index));
+
+        let mut pixels = vec![0u8; TILE_WIDTH * TILE_HEIGHT * 4];
+        for y in 0..TILE_HEIGHT {
+            let page_y = tile_y.checked_mul(TILE_HEIGHT)?.checked_add(y)?;
+            let row = page_offset
+                .checked_add(page_y.checked_mul(256)?)?
+                .checked_add(tile_x.checked_mul(TILE_WIDTH)?)?;
+            if row.checked_add(TILE_WIDTH)? > data.len() {
+                return None;
+            }
+            for x in 0..TILE_WIDTH {
+                let colour_index = data[row + x] as usize;
+                if colour_index == 0 {
+                    continue;
+                }
+                let [red, green, blue] = colours[colour_index];
+                let destination = (y * TILE_WIDTH + x) * 4;
+                pixels[destination] = red;
+                pixels[destination + 1] = green;
+                pixels[destination + 2] = blue;
+                pixels[destination + 3] = 255;
+            }
+        }
+
+        Some(StySprite {
+            width: TILE_WIDTH as u16,
+            height: TILE_HEIGHT as u16,
+            pixels,
+        })
     }
 
     /// Decode one global `SPRX` sprite using its own sprite palette.
@@ -564,6 +639,7 @@ mod tests {
         assert_eq!(sty.sections.len(), 7);
         assert_eq!(sty.section(b"PPAL").unwrap().data.len(), 65536);
         assert_eq!(sty.sprite_index_count(), 1);
+        assert_eq!(sty.tile_count(), 0);
         assert_eq!(sty.sprite_graphic_bases(), Some([0, 0, 0, 0, 0, 0]));
         assert_eq!(sty.sprite_graphic_counts(), Some([0, 0, 0, 0, 0, 1]));
         assert_eq!(sty.fonts(), vec![StyFontInfo { base: 0, size: 1 }]);
@@ -589,6 +665,35 @@ mod tests {
         .has_visible_pixels());
         assert_eq!(sty.font_glyph_sprite_index(0, 0), Some(0));
         assert_eq!(sty.parse_font_glyph(&palettes, 0, 1), None);
+    }
+
+    #[test]
+    fn decodes_tiles_from_paged_layout_with_their_own_palette() {
+        let mut file = synthetic_sty();
+        let mut tiles = vec![0u8; TILE_PAGE_SIZE * 2];
+        tiles[0] = 1; // tile 0, top-left
+        tiles[64] = 1; // tile 1, top-left: next tile in the page
+        tiles[TILE_PAGE_SIZE - 1] = 1; // tile 15, bottom-right
+        tiles[TILE_PAGE_SIZE] = 1; // tile 16, first tile of page 1
+        push_section(&mut file, b"TILE", &tiles);
+
+        let sty = StyFile::parse(&file).unwrap();
+        let palettes = sty.extract_palette_data().unwrap();
+        assert_eq!(sty.tile_count(), 32);
+        assert_eq!(palettes.tile_virtual_palette(1), 1);
+        assert!(sty.parse_tile(&palettes, 0).is_some());
+
+        for index in [0, 1, 15, 16] {
+            let tile = sty.parse_tile(&palettes, index).unwrap();
+            assert_eq!((tile.width, tile.height), (64, 64));
+            let pixel = if index == 15 { 4095 * 4 } else { 0 };
+            assert_eq!(tile.pixels[pixel..pixel + 4], [255, 0, 0, 255]);
+        }
+        assert_eq!(
+            sty.parse_tile(&palettes, 0).unwrap().pixels[4..8],
+            [0, 0, 0, 0]
+        );
+        assert!(sty.parse_tile(&palettes, 32).is_none());
     }
 
     #[test]

@@ -1,8 +1,8 @@
 //! A small, standalone viewer for GTA2 STY style files.
 //!
 //! The viewer loads a file chosen by the user, shows the section inventory,
-//! browses fonts, sprites and palettes, and renders text with the original
-//! bitmap fonts. It never contains or downloads game data.
+//! browses tiles, fonts, sprites and palettes, and renders text with the
+//! original bitmap fonts. It never contains or downloads game data.
 
 mod sty;
 
@@ -39,6 +39,7 @@ fn main() -> eframe::Result {
 enum Tab {
     Fonts,
     Sprites,
+    Tiles,
     Palettes,
     Text,
     Overview,
@@ -91,6 +92,9 @@ struct App {
     sprite_zoom: f32,
     show_font_sprites: bool,
     sprite_textures: HashMap<usize, TextureHandle>,
+    selected_tile: usize,
+    tile_zoom: f32,
+    tile_textures: HashMap<usize, TextureHandle>,
     palette_mode: PaletteMode,
     selected_virtual_palette: u16,
     selected_physical_palette: u16,
@@ -126,6 +130,9 @@ impl App {
             sprite_zoom: 3.0,
             show_font_sprites: false,
             sprite_textures: HashMap::new(),
+            selected_tile: 0,
+            tile_zoom: 3.0,
+            tile_textures: HashMap::new(),
             palette_mode: PaletteMode::Virtual,
             selected_virtual_palette: 0,
             selected_physical_palette: 0,
@@ -165,6 +172,7 @@ impl App {
                 self.glyph_textures.clear();
                 self.glyph_visibility.clear();
                 self.sprite_textures.clear();
+                self.tile_textures.clear();
                 self.loaded_path = Some(path);
                 self.error = Some(format!("Could not read {display_path}: {error}"));
                 return;
@@ -176,7 +184,7 @@ impl App {
             Ok(sty) => {
                 let palettes = sty.extract_palette_data();
                 self.error = palettes.is_none().then(|| {
-                    "Palette sections are missing; sprites cannot be decoded.".to_string()
+                    "Palette sections are missing; sprites and tiles cannot be decoded.".to_string()
                 });
                 self.sty = Some(sty);
                 self.palettes = palettes;
@@ -186,11 +194,13 @@ impl App {
                 self.selected_font = 0;
                 self.selected_glyph = 0;
                 self.selected_sprite = 0;
+                self.selected_tile = 0;
                 self.selected_virtual_palette = 0;
                 self.selected_physical_palette = 0;
                 self.glyph_textures.clear();
                 self.glyph_visibility.clear();
                 self.sprite_textures.clear();
+                self.tile_textures.clear();
             }
             Err(error) => {
                 self.sty = None;
@@ -198,6 +208,7 @@ impl App {
                 self.glyph_textures.clear();
                 self.glyph_visibility.clear();
                 self.sprite_textures.clear();
+                self.tile_textures.clear();
                 self.loaded_path = Some(path);
                 self.notice = None;
                 self.error = Some(error);
@@ -428,6 +439,27 @@ impl App {
         Some(texture)
     }
 
+    fn ensure_tile_texture(&mut self, ctx: &egui::Context, index: usize) -> Option<TextureHandle> {
+        if let Some(texture) = self.tile_textures.get(&index) {
+            return Some(texture.clone());
+        }
+
+        let tile = self
+            .sty
+            .as_ref()?
+            .parse_tile(self.palettes.as_ref()?, index)?;
+        if !tile.has_visible_pixels() {
+            return None;
+        }
+        let image = ColorImage::from_rgba_unmultiplied(
+            [tile.width as usize, tile.height as usize],
+            &tile.pixels,
+        );
+        let texture = ctx.load_texture(format!("tile-{index}"), image, TextureOptions::NEAREST);
+        self.tile_textures.insert(index, texture.clone());
+        Some(texture)
+    }
+
     fn sprite_count(&self, include_fonts: bool) -> usize {
         let Some(sty) = &self.sty else {
             return 0;
@@ -489,6 +521,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.tab, Tab::Fonts, "Fonts");
                 ui.selectable_value(&mut self.tab, Tab::Sprites, "Sprites");
+                ui.selectable_value(&mut self.tab, Tab::Tiles, "Tiles");
                 ui.selectable_value(&mut self.tab, Tab::Palettes, "Palettes");
                 ui.selectable_value(&mut self.tab, Tab::Text, "Text");
                 ui.selectable_value(&mut self.tab, Tab::Overview, "Overview");
@@ -1153,6 +1186,208 @@ impl App {
         }
     }
 
+    fn tiles_tab(&mut self, ctx: &egui::Context) {
+        egui::SidePanel::right("tile-inspector")
+            .resizable(true)
+            .default_width(320.0)
+            .show(ctx, |ui| self.tile_inspector(ui));
+
+        egui::CentralPanel::default().show(ctx, |ui| self.tile_grid(ui));
+    }
+
+    fn tile_grid(&mut self, ui: &mut egui::Ui) {
+        let Some(sty) = &self.sty else {
+            ui.heading("No file loaded");
+            ui.add_space(8.0);
+            ui.label("Open a .sty file with the field above, or drag one onto this window.");
+            return;
+        };
+        let total = sty.tile_count();
+        if total == 0 {
+            ui.heading("No tiles");
+            ui.label("This file has no complete TILE pages. This is normal for fstyle.sty.");
+            return;
+        }
+        if self.selected_tile >= total {
+            self.selected_tile = total - 1;
+        }
+
+        ui.horizontal(|ui| {
+            ui.heading("Tiles");
+            ui.label(format!("{total} tiles  •  64 × 64 pixels each"));
+        });
+        ui.label("Click a tile to inspect it and its palette. Checkerboard = transparency.");
+        ui.add_space(4.0);
+
+        let columns = ((ui.available_width() / (GLYPH_CELL + 14.0)).floor() as usize).max(1);
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            egui::Grid::new("tile-grid")
+                .num_columns(columns)
+                .spacing([6.0, 6.0])
+                .show(ui, |ui| {
+                    for index in 0..total {
+                        if index > 0 && index % columns == 0 {
+                            ui.end_row();
+                        }
+                        self.tile_cell(ui, index);
+                    }
+                });
+        });
+    }
+
+    fn tile_cell(&mut self, ui: &mut egui::Ui, index: usize) {
+        ui.vertical(|ui| {
+            let (rect, response) = ui.allocate_exact_size(Vec2::splat(GLYPH_CELL), Sense::click());
+            paint_checkerboard(ui, rect, 7.0);
+
+            if let Some(texture) = self.ensure_tile_texture(ui.ctx(), index) {
+                let size =
+                    Vec2::splat(64.0 * fit_scale(64.0, 64.0, GLYPH_CELL - 8.0, GLYPH_CELL - 8.0));
+                let image_rect = Rect::from_center_size(rect.center(), size);
+                egui::Image::from_texture((texture.id(), size))
+                    .texture_options(TextureOptions::NEAREST)
+                    .paint_at(ui, image_rect);
+            } else {
+                ui.painter().text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    "transparent",
+                    egui::FontId::proportional(9.0),
+                    Color32::GRAY,
+                );
+            }
+
+            if self.selected_tile == index {
+                ui.painter().rect_stroke(
+                    rect,
+                    2.0,
+                    Stroke::new(2.0_f32, Color32::LIGHT_BLUE),
+                    StrokeKind::Inside,
+                );
+            }
+            if response.clicked() {
+                self.selected_tile = index;
+            }
+            ui.label(RichText::new(index.to_string()).small());
+        });
+    }
+
+    fn tile_inspector(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Tile inspector");
+        ui.add_space(4.0);
+
+        let metadata = {
+            let Some(sty) = self.sty.as_ref() else {
+                ui.label("No file loaded.");
+                return;
+            };
+            let total = sty.tile_count();
+            if total == 0 {
+                ui.label("No tile graphics in this file.");
+                return;
+            }
+            let index = self.selected_tile.min(total - 1);
+            let virtual_palette = self
+                .palettes
+                .as_ref()
+                .map(|palettes| palettes.tile_virtual_palette(index));
+            let physical_palette = virtual_palette.and_then(|virtual_palette| {
+                self.palettes
+                    .as_ref()
+                    .and_then(|palettes| palettes.physical_palette(virtual_palette))
+            });
+            let tile = self
+                .palettes
+                .as_ref()
+                .and_then(|palettes| sty.parse_tile(palettes, index));
+            (index, total, virtual_palette, physical_palette, tile)
+        };
+
+        let (index, total, virtual_palette, physical_palette, tile) = metadata;
+        ui.label(RichText::new(format!("Tile {index}")).heading());
+        ui.add_space(4.0);
+
+        egui::Grid::new("tile-metadata")
+            .num_columns(2)
+            .spacing([10.0, 4.0])
+            .show(ui, |ui| {
+                ui.label("Tile count");
+                ui.monospace(total.to_string());
+                ui.end_row();
+
+                ui.label("Size");
+                ui.monospace("64 × 64");
+                ui.end_row();
+
+                ui.label("TILE page");
+                ui.monospace((index / 16).to_string());
+                ui.end_row();
+
+                ui.label("Position in page");
+                ui.monospace(format!("{}, {}", index % 4, (index % 16) / 4));
+                ui.end_row();
+
+                ui.label("Source offset");
+                ui.monospace(format!("0x{:X}", tile_source_offset(index)));
+                ui.end_row();
+
+                if let Some(virtual_palette) = virtual_palette {
+                    ui.label("Virtual palette");
+                    ui.monospace(virtual_palette.to_string());
+                    ui.end_row();
+                }
+                if let Some(physical_palette) = physical_palette {
+                    ui.label("Physical palette");
+                    ui.monospace(physical_palette.to_string());
+                    ui.end_row();
+                }
+            });
+
+        if let Some(virtual_palette) = virtual_palette {
+            if ui.button("Show palette").clicked() {
+                self.palette_mode = PaletteMode::Virtual;
+                self.selected_virtual_palette = virtual_palette;
+                self.tab = Tab::Palettes;
+            }
+        }
+
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label("Zoom");
+            ui.add(egui::Slider::new(&mut self.tile_zoom, 1.0..=8.0).integer());
+        });
+        ui.add_space(4.0);
+
+        if let Some(tile) = tile.filter(|tile| tile.has_visible_pixels()) {
+            if let Some(texture) = self.ensure_tile_texture(ui.ctx(), index) {
+                let max_zoom = ((ui.available_width() - 20.0) / tile.width.max(1) as f32).max(1.0);
+                let zoom = self.tile_zoom.min(max_zoom);
+                let size = Vec2::new(tile.width as f32 * zoom, tile.height as f32 * zoom);
+                let area = Vec2::new(
+                    ui.available_width().max(size.x + 16.0),
+                    (size.y + 16.0).max(80.0),
+                );
+                let (rect, _) = ui.allocate_exact_size(area, Sense::hover());
+                let image_rect = Rect::from_center_size(rect.center(), size);
+                paint_checkerboard(ui, image_rect.expand(8.0), 8.0);
+                egui::Image::from_texture((texture.id(), size))
+                    .texture_options(TextureOptions::NEAREST)
+                    .paint_at(ui, image_rect);
+                ui.painter().rect_stroke(
+                    image_rect,
+                    0.0,
+                    Stroke::new(1.0_f32, Color32::from_gray(110)),
+                    StrokeKind::Outside,
+                );
+                ui.add_space(4.0);
+                ui.label(format!("64 × 64 pixels, shown at {zoom:.1}×"));
+            }
+        } else {
+            ui.add_space(8.0);
+            ui.label("This tile is empty or cannot be decoded.");
+        }
+    }
+
     fn palettes_tab(&mut self, ctx: &egui::Context) {
         egui::SidePanel::right("palette-info")
             .resizable(true)
@@ -1621,6 +1856,10 @@ impl App {
                 ui.monospace(sty.sprite_index_count().to_string());
                 ui.end_row();
 
+                ui.label("Tiles");
+                ui.monospace(sty.tile_count().to_string());
+                ui.end_row();
+
                 ui.label("Fonts");
                 ui.monospace(sty.fonts().len().to_string());
                 ui.end_row();
@@ -1752,6 +1991,7 @@ impl eframe::App for App {
         match self.tab {
             Tab::Fonts => self.fonts_tab(ctx),
             Tab::Sprites => self.sprites_tab(ctx),
+            Tab::Tiles => self.tiles_tab(ctx),
             Tab::Palettes => self.palettes_tab(ctx),
             Tab::Text => {
                 egui::CentralPanel::default().show(ctx, |ui| self.text_tab(ui));
@@ -1766,6 +2006,12 @@ impl eframe::App for App {
 }
 
 const SPRITE_CATEGORIES: [&str; 6] = ["Car", "Ped", "Code object", "Map object", "User", "Font"];
+
+fn tile_source_offset(index: usize) -> usize {
+    let page = index / 16;
+    let in_page = index % 16;
+    page * 65536 + (in_page / 4) * 64 * 256 + (in_page % 4) * 64
+}
 
 fn sprite_category(sty: &StyFile, index: usize) -> Option<&'static str> {
     let bases = sty.sprite_graphic_bases()?;
@@ -2136,6 +2382,27 @@ mod ui_tests {
     }
 
     #[test]
+    fn city_tiles_render_without_panicking() {
+        let mut data = synthetic_sty();
+        let mut tiles = vec![0u8; 65536];
+        tiles[0] = 1;
+        tiles[64] = 1;
+        push_section(&mut data, b"TILE", &tiles);
+        let sty = StyFile::parse(&data).unwrap();
+
+        let mut app = App::new_inner(None, false);
+        app.file_size = data.len();
+        app.palettes = sty.extract_palette_data();
+        assert_eq!(sty.tile_count(), 16);
+        app.sty = Some(sty);
+        app.selected_tile = 1;
+
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| app.tiles_tab(ctx));
+        assert!(app.tile_textures.contains_key(&1));
+    }
+
+    #[test]
     fn every_tab_renders_without_panicking() {
         let data = synthetic_sty();
         let sty = StyFile::parse(&data).unwrap();
@@ -2150,6 +2417,7 @@ mod ui_tests {
         for tab in [
             Tab::Fonts,
             Tab::Sprites,
+            Tab::Tiles,
             Tab::Palettes,
             Tab::Text,
             Tab::Overview,
@@ -2158,6 +2426,7 @@ mod ui_tests {
             let _ = ctx.run(egui::RawInput::default(), |ctx| match tab {
                 Tab::Fonts => app.fonts_tab(ctx),
                 Tab::Sprites => app.sprites_tab(ctx),
+                Tab::Tiles => app.tiles_tab(ctx),
                 Tab::Palettes => app.palettes_tab(ctx),
                 Tab::Text => {
                     egui::CentralPanel::default().show(ctx, |ui| app.text_tab(ui));

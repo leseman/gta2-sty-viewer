@@ -10,7 +10,7 @@ it has no tiles, cars or map sections and uses a different font layout.
 
 ## Status
 
-Phase 3 is in progress. The viewer can now:
+The viewer can now:
 
 - load a `.sty` file from the command line, a path field, a native file
   browser, or drag-and-drop;
@@ -23,15 +23,18 @@ Phase 3 is in progress. The viewer can now:
   offset, palette and a zoomed preview;
 - browse the non-font sprites in a file, with a category, dimensions, source
   offset, palette and zoomed preview for each sprite;
+- browse the 992 city-style tiles in `wil.sty`, `ste.sty` and `bil.sty`, with
+  the correct paged tile decoding, per-tile palettes and a zoomed inspector;
 - browse virtual and physical palettes as 256-colour swatch grids, including
   the virtual-to-physical mapping and the list of used physical palettes;
-- jump from a glyph or sprite directly to its palette;
+- jump from a glyph, sprite or tile directly to its palette;
 - preview text with the original bitmap fonts, with font, scale, upper-case,
   space-advance and checkerboard controls;
 - export font sheets, sprite sheets, individual glyphs and sprites, and
   palettes as PNG images;
-- hide empty glyph slots and handle one-glyph fonts, empty slots or styles
-  without tiles without failing.
+- hide empty glyph slots and handle one-glyph fonts or empty slots without
+  failing;
+- open `fstyle.sty` normally even though it has no `TILE` section.
 
 Planned next:
 
@@ -103,7 +106,7 @@ argument always takes priority over the remembered file.
 The Fonts and Sprites tabs can export a PNG sheet, and their inspectors can save
 the selected glyph or sprite as a PNG. The Palettes tab exports the current
 virtual or physical palette as a 16×16 swatch image. Use **Show palette** in an
-inspector to jump straight to the palette used by that glyph or sprite.
+inspector to jump straight to the palette used by that glyph, sprite or tile.
 
 Exports go wherever you choose in the save dialog. They are not part of the
 repository and never modify the `.sty` file.

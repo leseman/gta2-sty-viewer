@@ -10,7 +10,7 @@ their own copy of `fstyle.sty` (or another `.sty` file).
 
 - Native desktop application built with Rust and `eframe`/`egui`.
 - Read-only STY parser, focused on the sections that `fstyle.sty` actually has.
-- Font browser, glyph inspector, sprite/palette browser and text preview.
+- Tile browser, font browser, glyph inspector, sprite/palette browser and text preview.
 - Graceful handling of city styles (`wil`, `ste`, `bil`) where the same parser
   applies, without requiring them.
 - No game assets, no bundled fonts from the game, no network access.
@@ -84,6 +84,15 @@ for this file.
 - [ ] README screenshots and usage examples.
 - [x] CI: fmt, check, clippy, tests.
 - [x] GitHub publication: code-only, no game data, no built binaries.
+
+### Phase 4 — city-style tiles (done)
+
+- [x] Decode 64×64 `TILE` graphics from 4×4 tiles per 64 KiB page.
+- [x] Use each tile's own virtual/physical palette; index 0 stays transparent.
+- [x] Tile browser and inspector with page, position, offset and palette links.
+- [x] Missing or partial `TILE` sections are safe; `fstyle.sty` still works.
+- [x] Synthetic tile/UI tests, including a no-tiles UI smoke test.
+- [x] All 992 tiles of `wil`, `ste` and `bil` validated pixel-for-pixel locally.
 
 ## Data policy and `.gitignore`
 

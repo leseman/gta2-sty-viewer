@@ -23,10 +23,14 @@ const CHECKER_DARK: Color32 = Color32::from_rgb(48, 48, 48);
 fn main() -> eframe::Result {
     let initial_path = std::env::args_os().nth(1).map(PathBuf::from);
 
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("icon.png"))
+        .expect("The built-in application icon should be a valid PNG");
+
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1180.0, 820.0])
-            .with_min_inner_size([760.0, 520.0]),
+            .with_min_inner_size([760.0, 520.0])
+            .with_icon(icon),
         ..Default::default()
     };
 
@@ -2421,6 +2425,16 @@ mod ui_tests {
             sheet[offset + 2],
             sheet[offset + 3],
         ]
+    }
+
+    #[test]
+    fn embeds_a_valid_app_icon() {
+        let icon = eframe::icon_data::from_png_bytes(include_bytes!("icon.png")).unwrap();
+        assert!(icon.width > 0 && icon.height > 0);
+        assert_eq!(
+            icon.rgba.len(),
+            icon.width as usize * icon.height as usize * 4
+        );
     }
 
     #[test]

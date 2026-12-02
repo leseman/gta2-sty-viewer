@@ -12,7 +12,9 @@ use eframe::egui::{
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use sty::{char_for_glyph, PaletteData, StyFile};
+use sty::{
+    char_for_glyph, PaletteData, StyFile, SPEC_FIRST_GROUP, SPEC_GROUP_COUNT, SPEC_WATER_GROUP,
+};
 
 const GLYPH_CELL: f32 = 84.0;
 const CHECKER_LIGHT: Color32 = Color32::from_rgb(67, 67, 67);
@@ -95,6 +97,8 @@ struct App {
     selected_tile: usize,
     tile_zoom: f32,
     tile_textures: HashMap<usize, TextureHandle>,
+    tile_groups: Vec<u8>,
+    tile_group_filter: Option<u8>,
     palette_mode: PaletteMode,
     selected_virtual_palette: u16,
     selected_physical_palette: u16,
@@ -133,6 +137,8 @@ impl App {
             selected_tile: 0,
             tile_zoom: 3.0,
             tile_textures: HashMap::new(),
+            tile_groups: Vec::new(),
+            tile_group_filter: None,
             palette_mode: PaletteMode::Virtual,
             selected_virtual_palette: 0,
             selected_physical_palette: 0,
@@ -173,6 +179,7 @@ impl App {
                 self.glyph_visibility.clear();
                 self.sprite_textures.clear();
                 self.tile_textures.clear();
+                self.tile_groups.clear();
                 self.loaded_path = Some(path);
                 self.error = Some(format!("Could not read {display_path}: {error}"));
                 return;
@@ -201,6 +208,13 @@ impl App {
                 self.glyph_visibility.clear();
                 self.sprite_textures.clear();
                 self.tile_textures.clear();
+                self.tile_groups.clear();
+                self.tile_groups = self
+                    .sty
+                    .as_ref()
+                    .map(|sty| sty.tile_groups())
+                    .unwrap_or_default();
+                self.tile_group_filter = None;
             }
             Err(error) => {
                 self.sty = None;
@@ -209,6 +223,7 @@ impl App {
                 self.glyph_visibility.clear();
                 self.sprite_textures.clear();
                 self.tile_textures.clear();
+                self.tile_groups.clear();
                 self.loaded_path = Some(path);
                 self.notice = None;
                 self.error = Some(error);
@@ -1212,12 +1227,73 @@ impl App {
             self.selected_tile = total - 1;
         }
 
+        let has_spec = sty.section(b"SPEC").is_some();
+        let mut group_counts = [0usize; SPEC_GROUP_COUNT + 2];
+        for index in 0..total {
+            let group = self.tile_groups.get(index).copied().unwrap_or(0) as usize;
+            if let Some(count) = group_counts.get_mut(group) {
+                *count += 1;
+            }
+        }
+
         ui.horizontal(|ui| {
             ui.heading("Tiles");
             ui.label(format!("{total} tiles  •  64 × 64 pixels each"));
         });
+
+        let mut filter = self.tile_group_filter;
+        if has_spec {
+            ui.horizontal(|ui| {
+                ui.label("Surface group");
+                egui::ComboBox::from_id_salt("tile-group-filter")
+                    .selected_text(tile_group_label(filter))
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut filter, None, format!("All tiles ({total})"));
+                        ui.selectable_value(
+                            &mut filter,
+                            Some(0),
+                            format!("Ungrouped ({})", group_counts[0]),
+                        );
+                        for offset in 0..SPEC_GROUP_COUNT {
+                            let group = SPEC_FIRST_GROUP + offset as u8;
+                            ui.selectable_value(
+                                &mut filter,
+                                Some(group),
+                                format!(
+                                    "{} ({})",
+                                    tile_group_label(Some(group)),
+                                    group_counts[group as usize]
+                                ),
+                            );
+                        }
+                    });
+                if filter.is_some() && ui.button("Clear").clicked() {
+                    filter = None;
+                }
+            });
+        } else {
+            ui.label("No SPEC surface-group section in this file.");
+        }
+        self.tile_group_filter = filter;
+
+        let filtered: Vec<usize> = (0..total)
+            .filter(|index| {
+                self.tile_group_filter
+                    .is_none_or(|group| self.tile_groups.get(*index).copied().unwrap_or(0) == group)
+            })
+            .collect();
+        if !filtered.is_empty() && !filtered.contains(&self.selected_tile) {
+            self.selected_tile = filtered[0];
+        }
+
+        ui.label(format!("{} of {total} tiles shown", filtered.len()));
         ui.label("Click a tile to inspect it and its palette. Checkerboard = transparency.");
         ui.add_space(4.0);
+
+        if filtered.is_empty() {
+            ui.label("No tiles match this surface group.");
+            return;
+        }
 
         let columns = ((ui.available_width() / (GLYPH_CELL + 14.0)).floor() as usize).max(1);
         egui::ScrollArea::vertical().show(ui, |ui| {
@@ -1225,8 +1301,8 @@ impl App {
                 .num_columns(columns)
                 .spacing([6.0, 6.0])
                 .show(ui, |ui| {
-                    for index in 0..total {
-                        if index > 0 && index % columns == 0 {
+                    for (position, index) in filtered.into_iter().enumerate() {
+                        if position > 0 && position % columns == 0 {
                             ui.end_row();
                         }
                         self.tile_cell(ui, index);
@@ -1287,6 +1363,9 @@ impl App {
                 return;
             }
             let index = self.selected_tile.min(total - 1);
+            let surface_group = sty
+                .section(b"SPEC")
+                .map(|_| self.tile_groups.get(index).copied().unwrap_or(0));
             let virtual_palette = self
                 .palettes
                 .as_ref()
@@ -1300,10 +1379,17 @@ impl App {
                 .palettes
                 .as_ref()
                 .and_then(|palettes| sty.parse_tile(palettes, index));
-            (index, total, virtual_palette, physical_palette, tile)
+            (
+                index,
+                total,
+                surface_group,
+                virtual_palette,
+                physical_palette,
+                tile,
+            )
         };
 
-        let (index, total, virtual_palette, physical_palette, tile) = metadata;
+        let (index, total, surface_group, virtual_palette, physical_palette, tile) = metadata;
         ui.label(RichText::new(format!("Tile {index}")).heading());
         ui.add_space(4.0);
 
@@ -1318,6 +1404,12 @@ impl App {
                 ui.label("Size");
                 ui.monospace("64 × 64");
                 ui.end_row();
+
+                if let Some(group) = surface_group {
+                    ui.label("Surface group");
+                    ui.monospace(tile_group_label(Some(group)));
+                    ui.end_row();
+                }
 
                 ui.label("TILE page");
                 ui.monospace((index / 16).to_string());
@@ -2013,6 +2105,15 @@ fn tile_source_offset(index: usize) -> usize {
     page * 65536 + (in_page / 4) * 64 * 256 + (in_page % 4) * 64
 }
 
+fn tile_group_label(group: Option<u8>) -> String {
+    match group {
+        None => "All tiles".to_string(),
+        Some(0) => "Ungrouped".to_string(),
+        Some(SPEC_WATER_GROUP) => "Group 4 (water)".to_string(),
+        Some(group) => format!("Group {group}"),
+    }
+}
+
 fn sprite_category(sty: &StyFile, index: usize) -> Option<&'static str> {
     let bases = sty.sprite_graphic_bases()?;
     let counts = sty.sprite_graphic_counts()?;
@@ -2394,12 +2495,49 @@ mod ui_tests {
         app.file_size = data.len();
         app.palettes = sty.extract_palette_data();
         assert_eq!(sty.tile_count(), 16);
+        app.tile_groups = sty.tile_groups();
         app.sty = Some(sty);
         app.selected_tile = 1;
 
         let ctx = egui::Context::default();
         let _ = ctx.run(egui::RawInput::default(), |ctx| app.tiles_tab(ctx));
         assert!(app.tile_textures.contains_key(&1));
+    }
+
+    #[test]
+    fn spec_group_filter_limits_visible_tiles() {
+        let mut data = synthetic_sty();
+        let mut tiles = vec![0u8; 65536];
+        tiles[0] = 1;
+        tiles[64] = 1;
+        push_section(&mut data, b"TILE", &tiles);
+
+        let mut spec = Vec::new();
+        for group in SPEC_FIRST_GROUP..=10 {
+            if group == SPEC_WATER_GROUP {
+                spec.extend_from_slice(&1u16.to_le_bytes());
+            }
+            spec.extend_from_slice(&0u16.to_le_bytes());
+        }
+        push_section(&mut data, b"SPEC", &spec);
+        let sty = StyFile::parse(&data).unwrap();
+
+        let mut app = App::new_inner(None, false);
+        app.file_size = data.len();
+        app.palettes = sty.extract_palette_data();
+        app.tile_groups = sty.tile_groups();
+        app.sty = Some(sty);
+        app.selected_tile = 0;
+        app.tile_group_filter = Some(SPEC_WATER_GROUP);
+
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| app.tile_grid(ui));
+        });
+        assert_eq!(app.selected_tile, 1);
+        assert!(app.tile_textures.contains_key(&1));
+        assert!(!app.tile_textures.contains_key(&0));
+        assert_eq!(tile_group_label(Some(SPEC_WATER_GROUP)), "Group 4 (water)");
     }
 
     #[test]

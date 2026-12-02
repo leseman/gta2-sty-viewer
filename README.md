@@ -25,6 +25,8 @@ The viewer can now:
   offset, palette and zoomed preview for each sprite;
 - browse the 992 city-style tiles in `wil.sty`, `ste.sty` and `bil.sty`, with
   the correct paged tile decoding, per-tile palettes and a zoomed inspector;
+- filter tiles by their `SPEC` surface group, including ungrouped tiles and
+  the labelled water group (group 4), and see the group in the inspector;
 - browse virtual and physical palettes as 256-colour swatch grids, including
   the virtual-to-physical mapping and the list of used physical palettes;
 - jump from a glyph, sprite or tile directly to its palette;

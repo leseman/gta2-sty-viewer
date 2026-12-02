@@ -90,9 +90,12 @@ for this file.
 - [x] Decode 64×64 `TILE` graphics from 4×4 tiles per 64 KiB page.
 - [x] Use each tile's own virtual/physical palette; index 0 stays transparent.
 - [x] Tile browser and inspector with page, position, offset and palette links.
+- [x] Parse `SPEC` surface groups 2–10 and build the tile-group lookup.
+- [x] Filter tiles by group, including ungrouped tiles and group 4 (water).
 - [x] Missing or partial `TILE` sections are safe; `fstyle.sty` still works.
 - [x] Synthetic tile/UI tests, including a no-tiles UI smoke test.
 - [x] All 992 tiles of `wil`, `ste` and `bil` validated pixel-for-pixel locally.
+- [x] All city `SPEC` lists and tile-group lookups validated against the reference parser.
 
 ## Data policy and `.gitignore`
 

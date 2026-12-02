@@ -22,6 +22,14 @@ const TILE_HEIGHT: usize = 64;
 const TILE_PAGE_SIZE: usize = 256 * 256;
 const TILES_PER_PAGE: usize = 16;
 const MAX_TILE_COUNT: usize = 992;
+const TILE_ID_COUNT: usize = 1024;
+
+/// The first surface group stored in `SPEC`.
+pub const SPEC_FIRST_GROUP: u8 = 2;
+/// The number of surface groups stored in `SPEC` (groups 2 through 10).
+pub const SPEC_GROUP_COUNT: usize = 9;
+/// The surface group used for water tiles.
+pub const SPEC_WATER_GROUP: u8 = 4;
 
 /// One section of a STY file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -384,6 +392,46 @@ impl StyFile {
             .unwrap_or(0)
     }
 
+    /// The tile lists of the `SPEC` section, in surface-group order.
+    ///
+    /// The first list is group 2 and the last is group 10. Every list is a
+    /// sequence of little-endian `u16` tile IDs terminated by zero. A file
+    /// without `SPEC`, such as `fstyle.sty`, returns no groups.
+    pub fn spec_groups(&self) -> Vec<Vec<u16>> {
+        let Some(section) = self.section(b"SPEC") else {
+            return Vec::new();
+        };
+        let mut groups = Vec::new();
+        let mut tiles = Vec::new();
+        for chunk in section.data.as_chunks::<2>().0 {
+            let tile = u16::from_le_bytes([chunk[0], chunk[1]]);
+            if tile == 0 {
+                groups.push(std::mem::take(&mut tiles));
+            } else {
+                tiles.push(tile);
+            }
+        }
+        groups
+    }
+
+    /// The surface group of every possible 10-bit tile ID.
+    ///
+    /// Indexing the result with a tile ID gives its group, or zero when the
+    /// tile is ungrouped or outside the table. At most the nine documented
+    /// groups are read, even from a malformed section.
+    pub fn tile_groups(&self) -> Vec<u8> {
+        let mut table = vec![0u8; TILE_ID_COUNT];
+        for (offset, tiles) in self.spec_groups().iter().take(SPEC_GROUP_COUNT).enumerate() {
+            let group = SPEC_FIRST_GROUP + offset as u8;
+            for tile in tiles {
+                if let Some(slot) = table.get_mut(*tile as usize) {
+                    *slot = group;
+                }
+            }
+        }
+        table
+    }
+
     /// The fonts declared by `FONB`.
     pub fn fonts(&self) -> Vec<StyFontInfo> {
         let Some(section) = self.section(b"FONB") else {
@@ -640,6 +688,8 @@ mod tests {
         assert_eq!(sty.section(b"PPAL").unwrap().data.len(), 65536);
         assert_eq!(sty.sprite_index_count(), 1);
         assert_eq!(sty.tile_count(), 0);
+        assert!(sty.spec_groups().is_empty());
+        assert_eq!(sty.tile_groups()[608], 0);
         assert_eq!(sty.sprite_graphic_bases(), Some([0, 0, 0, 0, 0, 0]));
         assert_eq!(sty.sprite_graphic_counts(), Some([0, 0, 0, 0, 0, 1]));
         assert_eq!(sty.fonts(), vec![StyFontInfo { base: 0, size: 1 }]);
@@ -694,6 +744,40 @@ mod tests {
             [0, 0, 0, 0]
         );
         assert!(sty.parse_tile(&palettes, 32).is_none());
+    }
+
+    #[test]
+    fn parses_spec_surface_groups_and_builds_the_tile_lookup() {
+        let mut file = synthetic_sty();
+        let mut spec = Vec::new();
+        for group in SPEC_FIRST_GROUP..=10 {
+            let tiles: Vec<u16> = match group {
+                2 => vec![260, 259, 676, 675],
+                SPEC_WATER_GROUP => (608..=619).collect(),
+                10 => vec![991, 1024], // out-of-range IDs must be ignored in the lookup
+                _ => Vec::new(),
+            };
+            for tile in tiles {
+                spec.extend_from_slice(&tile.to_le_bytes());
+            }
+            spec.extend_from_slice(&0u16.to_le_bytes());
+        }
+        push_section(&mut file, b"SPEC", &spec);
+
+        let sty = StyFile::parse(&file).unwrap();
+        let groups = sty.spec_groups();
+        assert_eq!(groups.len(), SPEC_GROUP_COUNT);
+        assert_eq!(groups[0], [260, 259, 676, 675]);
+        assert_eq!(groups[2], (608..=619).collect::<Vec<_>>());
+
+        let table = sty.tile_groups();
+        assert_eq!(table.len(), TILE_ID_COUNT);
+        assert_eq!(table[260], 2);
+        assert_eq!(table[608], SPEC_WATER_GROUP);
+        assert_eq!(table[619], SPEC_WATER_GROUP);
+        assert_eq!(table[620], 0);
+        assert_eq!(table[991], 10);
+        assert_eq!(table[1023], 0);
     }
 
     #[test]

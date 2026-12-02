@@ -99,6 +99,16 @@ impl PaletteData {
         self.phys_palette.get(virtual_palette as usize).copied()
     }
 
+    /// The virtual palette used by a sprite index.
+    pub fn sprite_virtual_palette(&self, index: usize) -> u16 {
+        self.sprite_base().wrapping_add(index as u16)
+    }
+
+    /// Number of physical palettes in `PPAL` (64 palettes per 64 KiB page).
+    pub fn physical_palette_count(&self) -> usize {
+        self.ppal.len() / 1024
+    }
+
     /// Read one RGB colour from a physical palette.
     pub fn colour(&self, physical_palette: u16, colour: usize) -> [u8; 3] {
         physical_colour(&self.ppal, physical_palette as usize, colour)
@@ -186,7 +196,6 @@ pub fn char_for_glyph(glyph: usize) -> Option<char> {
 }
 
 /// The glyph index of a character in the game character set.
-#[allow(dead_code)] // Used by the text preview planned for Phase 2.
 pub fn glyph_for_char(ch: char) -> Option<usize> {
     if ch.is_ascii() {
         (ch as u32).checked_sub(33).map(|glyph| glyph as usize)
@@ -402,7 +411,6 @@ impl StyFile {
     }
 
     /// The glyph index of a character in a font.
-    #[allow(dead_code)] // Used by the text preview planned for Phase 2.
     pub fn font_char_glyph(&self, font: usize, ch: char) -> Option<usize> {
         let glyph = glyph_for_char(ch)?;
         if glyph >= self.fonts().get(font)?.size as usize {
@@ -433,8 +441,7 @@ impl StyFile {
         }
 
         let sprg = self.section(b"SPRG")?;
-        let virtual_palette = palettes.sprite_base().wrapping_add(index as u16);
-        let colours = palettes.rgb_palette(virtual_palette);
+        let colours = palettes.rgb_palette(palettes.sprite_virtual_palette(index));
 
         let width = entry.width as usize;
         let height = entry.height as usize;
@@ -571,6 +578,9 @@ mod tests {
         assert_eq!((glyph.width, glyph.height), (1, 1));
         assert_eq!(glyph.pixels, vec![255, 0, 0, 255]);
         assert!(glyph.has_visible_pixels());
+        assert_eq!(palettes.sprite_virtual_palette(0), 0);
+        assert_eq!(palettes.physical_palette(0), Some(0));
+        assert_eq!(palettes.physical_palette_count(), 64);
         assert!(!StySprite {
             width: 1,
             height: 1,

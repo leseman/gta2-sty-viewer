@@ -64,18 +64,22 @@ for this file.
 - [x] Empty glyph slots, one-glyph fonts and missing sections handled without panic.
 - [x] Unit tests use synthetic STY data, so no game assets are required.
 
-### Phase 2 — browsing and preview
+### Phase 2 — browsing and preview (done)
 
-- Sprite browser for the 44 non-font sprites.
-- Physical/virtual palette browser.
-- Text preview using the bitmap font and a fallback for missing characters.
+- [x] Sprite browser for the 44 non-font sprites, with an optional font range.
+- [x] Sprite inspector: category, size, source offset, palettes and zoom.
+- [x] Physical/virtual palette browser with virtual-to-physical mapping.
+- [x] Text preview using the bitmap font and a fallback for missing characters.
+- [x] Text controls for font, scale, upper case, space advance and background.
+- [x] UI smoke test renders every tab with synthetic data.
 
 ### Phase 3 — polish and publishing
 
-- Optional BMP/PNG font-sheet export.
-- README screenshots and usage examples.
-- CI: fmt, check, tests.
-- GitHub publication: code-only, no game data, no built binaries.
+- [ ] Optional BMP/PNG font-sheet and sprite-sheet export.
+- [ ] Palette export and sprite-to-palette cross-linking.
+- [ ] README screenshots and usage examples.
+- [x] CI: fmt, check, clippy, tests.
+- [x] GitHub publication: code-only, no game data, no built binaries.
 
 ## Data policy and `.gitignore`
 

@@ -10,7 +10,7 @@ it has no tiles, cars or map sections and uses a different font layout.
 
 ## Status
 
-Phase 1 is implemented. The viewer can:
+Phase 2 is implemented. The viewer can:
 
 - load a `.sty` file from the command line, a path field, or drag-and-drop;
 - show the file header, section inventory, sprite ranges, fonts and palette
@@ -19,15 +19,21 @@ Phase 1 is implemented. The viewer can:
 - display a font's glyph grid over a transparency checkerboard;
 - inspect a selected glyph's character, sprite index, dimensions, source
   offset, palette and a zoomed preview;
-- hide empty glyph slots and handle one-glyph fonts or styles without tiles
-  without failing.
+- browse the non-font sprites in a file, with a category, dimensions, source
+  offset, palette and zoomed preview for each sprite;
+- browse virtual and physical palettes as 256-colour swatch grids, including
+  the virtual-to-physical mapping and the list of used physical palettes;
+- preview text with the original bitmap fonts, with font, scale, upper-case,
+  space-advance and checkerboard controls;
+- hide empty glyph slots and handle one-glyph fonts, empty slots or styles
+  without tiles without failing.
 
 Planned next:
 
-1. Browse the 44 non-font sprites in `fstyle.sty`.
-2. Browse physical and virtual palettes.
-3. Preview text with the original bitmap fonts.
-4. Add font-sheet export and polish.
+1. Add font-sheet and sprite-sheet export.
+2. Add palette export and sprite-to-palette cross-linking.
+3. Add text alignment and multi-line spacing options.
+4. Polish the UI and add screenshots to the README.
 
 ## Requirements
 

@@ -1,8 +1,8 @@
 //! A small, standalone viewer for GTA2 STY style files.
 //!
-//! Phase 1 focuses on the frontend style `fstyle.sty`: load a file, show its
-//! sections, list the fonts and browse their glyphs. The viewer reads a file
-//! chosen by the user and never contains or downloads game data.
+//! The viewer loads a file chosen by the user, shows the section inventory,
+//! browses fonts, sprites and palettes, and renders text with the original
+//! bitmap fonts. It never contains or downloads game data.
 
 mod sty;
 
@@ -38,7 +38,38 @@ fn main() -> eframe::Result {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Fonts,
+    Sprites,
+    Palettes,
+    Text,
     Overview,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PaletteMode {
+    Virtual,
+    Physical,
+}
+
+enum TextPiece {
+    Glyph {
+        font: usize,
+        glyph: usize,
+        size: Vec2,
+    },
+    Space {
+        width: f32,
+    },
+    Fallback {
+        text: String,
+        font_id: egui::FontId,
+        size: Vec2,
+    },
+}
+
+struct TextLine {
+    pieces: Vec<TextPiece>,
+    width: f32,
+    height: f32,
 }
 
 struct App {
@@ -55,6 +86,18 @@ struct App {
     hide_empty: bool,
     glyph_textures: HashMap<(usize, usize), TextureHandle>,
     glyph_visibility: HashMap<(usize, usize), bool>,
+    selected_sprite: usize,
+    sprite_zoom: f32,
+    show_font_sprites: bool,
+    sprite_textures: HashMap<usize, TextureHandle>,
+    palette_mode: PaletteMode,
+    selected_virtual_palette: u16,
+    selected_physical_palette: u16,
+    preview_text: String,
+    text_scale: f32,
+    text_uppercase: bool,
+    text_space_advance: f32,
+    text_checkerboard: bool,
 }
 
 impl App {
@@ -73,6 +116,18 @@ impl App {
             hide_empty: false,
             glyph_textures: HashMap::new(),
             glyph_visibility: HashMap::new(),
+            selected_sprite: 0,
+            sprite_zoom: 3.0,
+            show_font_sprites: false,
+            sprite_textures: HashMap::new(),
+            palette_mode: PaletteMode::Virtual,
+            selected_virtual_palette: 0,
+            selected_physical_palette: 0,
+            preview_text: "GTA2\nSTYLE VIEWER\n1234 !?.".to_string(),
+            text_scale: 2.0,
+            text_uppercase: true,
+            text_space_advance: 8.0,
+            text_checkerboard: false,
         };
 
         let default_path = PathBuf::from("data/fstyle.sty");
@@ -100,6 +155,7 @@ impl App {
                 self.palettes = None;
                 self.glyph_textures.clear();
                 self.glyph_visibility.clear();
+                self.sprite_textures.clear();
                 self.loaded_path = Some(path);
                 self.error = Some(format!("Could not read {display_path}: {error}"));
                 return;
@@ -118,14 +174,19 @@ impl App {
                 self.loaded_path = Some(path);
                 self.selected_font = 0;
                 self.selected_glyph = 0;
+                self.selected_sprite = 0;
+                self.selected_virtual_palette = 0;
+                self.selected_physical_palette = 0;
                 self.glyph_textures.clear();
                 self.glyph_visibility.clear();
+                self.sprite_textures.clear();
             }
             Err(error) => {
                 self.sty = None;
                 self.palettes = None;
                 self.glyph_textures.clear();
                 self.glyph_visibility.clear();
+                self.sprite_textures.clear();
                 self.loaded_path = Some(path);
                 self.error = Some(error);
             }
@@ -160,19 +221,62 @@ impl App {
         Some(texture)
     }
 
+    fn ensure_sprite_texture(
+        &mut self,
+        ctx: &egui::Context,
+        index: usize,
+    ) -> Option<TextureHandle> {
+        if let Some(texture) = self.sprite_textures.get(&index) {
+            return Some(texture.clone());
+        }
+
+        let sprite = self
+            .sty
+            .as_ref()?
+            .parse_sprite(self.palettes.as_ref()?, index)?;
+        if !sprite.has_visible_pixels() {
+            return None;
+        }
+        let image = ColorImage::from_rgba_unmultiplied(
+            [sprite.width as usize, sprite.height as usize],
+            &sprite.pixels,
+        );
+        let texture = ctx.load_texture(format!("sprite-{index}"), image, TextureOptions::NEAREST);
+        self.sprite_textures.insert(index, texture.clone());
+        Some(texture)
+    }
+
+    fn sprite_count(&self, include_fonts: bool) -> usize {
+        let Some(sty) = &self.sty else {
+            return 0;
+        };
+        let total = sty.sprite_index_count();
+        if include_fonts {
+            total
+        } else {
+            sty.sprite_graphic_bases()
+                .map(|bases| (bases[5] as usize).min(total))
+                .unwrap_or(total)
+        }
+    }
+
+    fn glyph_is_visible(&self, font: usize, glyph: usize) -> bool {
+        match (&self.sty, &self.palettes) {
+            (Some(sty), Some(palettes)) => sty
+                .parse_font_glyph(palettes, font, glyph)
+                .map(|sprite| sprite.has_visible_pixels())
+                .unwrap_or(false),
+            _ => false,
+        }
+    }
+
     fn glyph_visible(&mut self, font: usize, glyph: usize) -> bool {
         let key = (font, glyph);
         if let Some(visible) = self.glyph_visibility.get(&key) {
             return *visible;
         }
 
-        let visible = match (&self.sty, &self.palettes) {
-            (Some(sty), Some(palettes)) => sty
-                .parse_font_glyph(palettes, font, glyph)
-                .map(|sprite| sprite.has_visible_pixels())
-                .unwrap_or(false),
-            _ => false,
-        };
+        let visible = self.glyph_is_visible(font, glyph);
         self.glyph_visibility.insert(key, visible);
         visible
     }
@@ -198,6 +302,9 @@ impl App {
 
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.tab, Tab::Fonts, "Fonts");
+                ui.selectable_value(&mut self.tab, Tab::Sprites, "Sprites");
+                ui.selectable_value(&mut self.tab, Tab::Palettes, "Palettes");
+                ui.selectable_value(&mut self.tab, Tab::Text, "Text");
                 ui.selectable_value(&mut self.tab, Tab::Overview, "Overview");
 
                 if let Some(path) = &self.loaded_path {
@@ -570,6 +677,675 @@ impl App {
         }
     }
 
+    fn sprites_tab(&mut self, ctx: &egui::Context) {
+        egui::SidePanel::right("sprite-inspector")
+            .resizable(true)
+            .default_width(320.0)
+            .show(ctx, |ui| self.sprite_inspector(ui));
+
+        egui::CentralPanel::default().show(ctx, |ui| self.sprite_grid(ui));
+    }
+
+    fn sprite_grid(&mut self, ui: &mut egui::Ui) {
+        if self.sty.is_none() {
+            ui.heading("No file loaded");
+            ui.add_space(8.0);
+            ui.label("Open a .sty file with the field above, or drag one onto this window.");
+            return;
+        }
+
+        let total = self.sprite_count(self.show_font_sprites);
+        let font_sprites = self.sprite_count(false);
+        if total == 0 {
+            ui.heading("No sprites");
+            ui.label("This file has no SPRX sprite table.");
+            return;
+        }
+
+        if self.selected_sprite >= total {
+            self.selected_sprite = total - 1;
+        }
+
+        ui.horizontal(|ui| {
+            ui.heading("Sprites");
+            ui.label(format!(
+                "{font_sprites} non-font  •  {total} shown  •  {} total",
+                self.sty
+                    .as_ref()
+                    .map(|sty| sty.sprite_index_count())
+                    .unwrap_or(0)
+            ));
+        });
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut self.show_font_sprites, "Include font sprites");
+            ui.separator();
+            ui.label("Click a sprite to inspect it. Checkerboard = transparency.");
+        });
+        ui.add_space(4.0);
+
+        let columns = ((ui.available_width() / (GLYPH_CELL + 14.0)).floor() as usize).max(1);
+
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            egui::Grid::new("sprite-grid")
+                .num_columns(columns)
+                .spacing([6.0, 6.0])
+                .show(ui, |ui| {
+                    for index in 0..total {
+                        if index > 0 && index % columns == 0 {
+                            ui.end_row();
+                        }
+                        self.sprite_cell(ui, index);
+                    }
+                });
+        });
+    }
+
+    fn sprite_cell(&mut self, ui: &mut egui::Ui, index: usize) {
+        let entry = self.sty.as_ref().and_then(|sty| sty.sprite_entry(index));
+
+        ui.vertical(|ui| {
+            let (rect, response) = ui.allocate_exact_size(Vec2::splat(GLYPH_CELL), Sense::click());
+            paint_checkerboard(ui, rect, 7.0);
+
+            match entry {
+                Some(entry) if !entry.is_empty() => {
+                    if let Some(texture) = self.ensure_sprite_texture(ui.ctx(), index) {
+                        let scale = fit_scale(
+                            entry.width as f32,
+                            entry.height as f32,
+                            GLYPH_CELL - 8.0,
+                            GLYPH_CELL - 8.0,
+                        );
+                        let size =
+                            Vec2::new(entry.width as f32 * scale, entry.height as f32 * scale);
+                        let image_rect = Rect::from_center_size(rect.center(), size);
+                        egui::Image::from_texture((texture.id(), size))
+                            .texture_options(TextureOptions::NEAREST)
+                            .paint_at(ui, image_rect);
+                    } else {
+                        ui.painter().text(
+                            rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            "transparent",
+                            egui::FontId::proportional(9.0),
+                            Color32::GRAY,
+                        );
+                    }
+                }
+                Some(_) => {
+                    ui.painter().text(
+                        rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "empty",
+                        egui::FontId::proportional(10.0),
+                        Color32::GRAY,
+                    );
+                }
+                None => {
+                    ui.painter().text(
+                        rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "?",
+                        egui::FontId::proportional(16.0),
+                        Color32::GRAY,
+                    );
+                }
+            }
+
+            if self.selected_sprite == index {
+                ui.painter().rect_stroke(
+                    rect,
+                    2.0,
+                    Stroke::new(2.0_f32, Color32::LIGHT_BLUE),
+                    StrokeKind::Inside,
+                );
+            }
+
+            if response.clicked() {
+                self.selected_sprite = index;
+            }
+
+            ui.label(RichText::new(index.to_string()).small());
+        });
+    }
+
+    fn sprite_inspector(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Sprite inspector");
+        ui.add_space(4.0);
+
+        let metadata = {
+            let Some(sty) = self.sty.as_ref() else {
+                ui.label("No file loaded.");
+                return;
+            };
+            let index = self.selected_sprite;
+            let entry = sty.sprite_entry(index);
+            let category = sprite_category(sty, index);
+            let virtual_palette = self
+                .palettes
+                .as_ref()
+                .map(|palettes| palettes.sprite_virtual_palette(index));
+            let physical_palette = virtual_palette.and_then(|virtual_palette| {
+                self.palettes
+                    .as_ref()
+                    .and_then(|palettes| palettes.physical_palette(virtual_palette))
+            });
+            let sprite = self
+                .palettes
+                .as_ref()
+                .and_then(|palettes| sty.parse_sprite(palettes, index));
+
+            (
+                index,
+                entry,
+                category,
+                virtual_palette,
+                physical_palette,
+                sprite,
+            )
+        };
+
+        let (index, entry, category, virtual_palette, physical_palette, sprite) = metadata;
+
+        ui.label(RichText::new(format!("Sprite {index}")).heading());
+        if let Some(category) = category {
+            ui.label(format!("Category: {category}"));
+        }
+        ui.add_space(4.0);
+
+        egui::Grid::new("sprite-metadata")
+            .num_columns(2)
+            .spacing([10.0, 4.0])
+            .show(ui, |ui| {
+                if let Some(entry) = entry {
+                    ui.label("Size");
+                    if entry.is_empty() {
+                        ui.monospace("empty slot");
+                    } else {
+                        ui.monospace(format!("{} × {}", entry.width, entry.height));
+                    }
+                    ui.end_row();
+
+                    ui.label("SPRG offset");
+                    ui.monospace(format!("0x{:X}", entry.data_ptr));
+                    ui.end_row();
+                } else {
+                    ui.label("Entry");
+                    ui.monospace("out of range");
+                    ui.end_row();
+                }
+
+                if let Some(virtual_palette) = virtual_palette {
+                    ui.label("Virtual palette");
+                    ui.monospace(virtual_palette.to_string());
+                    ui.end_row();
+                }
+
+                if let Some(physical_palette) = physical_palette {
+                    ui.label("Physical palette");
+                    ui.monospace(physical_palette.to_string());
+                    ui.end_row();
+                }
+            });
+
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label("Zoom");
+            ui.add(egui::Slider::new(&mut self.sprite_zoom, 1.0..=8.0).integer());
+        });
+        ui.add_space(4.0);
+
+        if let Some(sprite) = sprite.filter(|sprite| sprite.has_visible_pixels()) {
+            if let Some(texture) = self.ensure_sprite_texture(ui.ctx(), index) {
+                let max_zoom =
+                    ((ui.available_width() - 20.0) / sprite.width.max(1) as f32).max(1.0);
+                let zoom = self.sprite_zoom.min(max_zoom);
+                let size = Vec2::new(sprite.width as f32 * zoom, sprite.height as f32 * zoom);
+                let area = Vec2::new(
+                    ui.available_width().max(size.x + 16.0),
+                    (size.y + 16.0).max(80.0),
+                );
+                let (rect, _) = ui.allocate_exact_size(area, Sense::hover());
+                let image_rect = Rect::from_center_size(rect.center(), size);
+                paint_checkerboard(ui, image_rect.expand(8.0), 8.0);
+                egui::Image::from_texture((texture.id(), size))
+                    .texture_options(TextureOptions::NEAREST)
+                    .paint_at(ui, image_rect);
+                ui.painter().rect_stroke(
+                    image_rect,
+                    0.0,
+                    Stroke::new(1.0_f32, Color32::from_gray(110)),
+                    StrokeKind::Outside,
+                );
+                ui.add_space(4.0);
+                ui.label(format!(
+                    "{} × {} pixels, shown at {:.1}×",
+                    sprite.width, sprite.height, zoom
+                ));
+            }
+        } else {
+            ui.add_space(8.0);
+            ui.label("This sprite is empty or cannot be decoded.");
+        }
+    }
+
+    fn palettes_tab(&mut self, ctx: &egui::Context) {
+        egui::SidePanel::right("palette-info")
+            .resizable(true)
+            .default_width(300.0)
+            .show(ctx, |ui| self.palette_info(ui));
+
+        egui::CentralPanel::default().show(ctx, |ui| self.palette_grid(ui));
+    }
+
+    fn palette_grid(&mut self, ui: &mut egui::Ui) {
+        let Some(palettes) = self.palettes.as_ref() else {
+            ui.heading("No palette data");
+            ui.add_space(8.0);
+            ui.label("This file has no PALB/PALX/PPAL palette sections.");
+            return;
+        };
+
+        let virtual_count = palettes.phys_palette.len();
+        let physical_count = palettes.physical_palette_count();
+        if virtual_count == 0 || physical_count == 0 {
+            ui.heading("No palette data");
+            return;
+        }
+
+        let mut mode = self.palette_mode;
+        let mut virtual_selected = self
+            .selected_virtual_palette
+            .min(virtual_count.saturating_sub(1) as u16);
+        let mut physical_selected = self
+            .selected_physical_palette
+            .min(physical_count.saturating_sub(1) as u16);
+
+        ui.heading("Palette browser");
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut mode, PaletteMode::Virtual, "Virtual");
+            ui.selectable_value(&mut mode, PaletteMode::Physical, "Physical");
+            ui.separator();
+            match mode {
+                PaletteMode::Virtual => {
+                    ui.label("Virtual palette");
+                    ui.add(
+                        egui::DragValue::new(&mut virtual_selected)
+                            .range(0..=virtual_count.saturating_sub(1) as u16),
+                    );
+                    if let Some(physical) = palettes.physical_palette(virtual_selected) {
+                        ui.label(format!("→ physical {physical}"));
+                    } else {
+                        ui.label("→ unmapped");
+                    }
+                }
+                PaletteMode::Physical => {
+                    ui.label("Physical palette");
+                    ui.add(
+                        egui::DragValue::new(&mut physical_selected)
+                            .range(0..=physical_count.saturating_sub(1) as u16),
+                    );
+                    ui.label(format!("of {} pages", physical_count.div_ceil(64)));
+                }
+            }
+        });
+        ui.label("Hover a swatch for its RGB value. Index 0 is transparent in sprites.");
+        ui.add_space(4.0);
+
+        let colours: Vec<[u8; 3]> = match mode {
+            PaletteMode::Virtual => palettes.rgb_palette(virtual_selected).into_iter().collect(),
+            PaletteMode::Physical => (0..256)
+                .map(|index| palettes.colour(physical_selected, index))
+                .collect(),
+        };
+        let title = match mode {
+            PaletteMode::Virtual => format!("Virtual palette {virtual_selected}"),
+            PaletteMode::Physical => format!("Physical palette {physical_selected}"),
+        };
+        ui.strong(title);
+
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            egui::Grid::new("palette-swatches")
+                .num_columns(16)
+                .spacing([3.0, 3.0])
+                .show(ui, |ui| {
+                    for (index, colour) in colours.iter().enumerate() {
+                        if index > 0 && index % 16 == 0 {
+                            ui.end_row();
+                        }
+                        let (rect, response) =
+                            ui.allocate_exact_size(Vec2::splat(30.0), Sense::hover());
+                        let color = Color32::from_rgb(colour[0], colour[1], colour[2]);
+                        ui.painter().rect_filled(rect, 2.0, color);
+                        ui.painter().rect_stroke(
+                            rect,
+                            2.0,
+                            Stroke::new(1.0_f32, Color32::from_gray(70)),
+                            StrokeKind::Inside,
+                        );
+                        let brightness = colour[0] as u16 + colour[1] as u16 + colour[2] as u16;
+                        let text_colour = if brightness > 380 {
+                            Color32::BLACK
+                        } else {
+                            Color32::WHITE
+                        };
+                        ui.painter().text(
+                            rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            index.to_string(),
+                            egui::FontId::monospace(8.0),
+                            text_colour,
+                        );
+                        response.on_hover_text(format!(
+                            "#{index:03}  #{:02X}{:02X}{:02X}",
+                            colour[0], colour[1], colour[2]
+                        ));
+                    }
+                });
+        });
+
+        self.palette_mode = mode;
+        self.selected_virtual_palette = virtual_selected;
+        self.selected_physical_palette = physical_selected;
+    }
+
+    fn palette_info(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Palette data");
+        ui.add_space(4.0);
+
+        let Some(palettes) = &self.palettes else {
+            ui.label("No PALB/PALX/PPAL palette data.");
+            return;
+        };
+
+        egui::Grid::new("palette-info-grid")
+            .num_columns(2)
+            .spacing([10.0, 4.0])
+            .show(ui, |ui| {
+                ui.label("PALB counts");
+                ui.monospace(format!("{:?}", palettes.counts));
+                ui.end_row();
+
+                ui.label("Cumulative bases");
+                ui.monospace(format!("{:?}", palettes.bases));
+                ui.end_row();
+
+                ui.label("PALX mappings");
+                ui.monospace(palettes.phys_palette.len().to_string());
+                ui.end_row();
+
+                ui.label("Physical palettes");
+                ui.monospace(palettes.physical_palette_count().to_string());
+                ui.end_row();
+            });
+
+        let mut used: Vec<u16> = palettes.phys_palette.to_vec();
+        used.sort_unstable();
+        used.dedup();
+
+        ui.add_space(6.0);
+        ui.separator();
+        ui.heading("Used physical palettes");
+        ui.label(format!("{} distinct palettes", used.len()));
+        ui.add_space(4.0);
+
+        let mut clicked = None;
+        ui.horizontal_wrapped(|ui| {
+            for physical in used {
+                if ui
+                    .selectable_label(
+                        self.palette_mode == PaletteMode::Physical
+                            && self.selected_physical_palette == physical,
+                        physical.to_string(),
+                    )
+                    .clicked()
+                {
+                    clicked = Some(physical);
+                }
+            }
+        });
+
+        if let Some(physical) = clicked {
+            self.palette_mode = PaletteMode::Physical;
+            self.selected_physical_palette = physical;
+        }
+
+        ui.add_space(6.0);
+        ui.separator();
+        if self.palette_mode == PaletteMode::Virtual {
+            if let Some(physical) = palettes.physical_palette(self.selected_virtual_palette) {
+                ui.label(format!(
+                    "Virtual palette {} maps to physical palette {physical}.",
+                    self.selected_virtual_palette
+                ));
+            } else {
+                ui.label(format!(
+                    "Virtual palette {} is not mapped.",
+                    self.selected_virtual_palette
+                ));
+            }
+        }
+    }
+
+    fn text_tab(&mut self, ui: &mut egui::Ui) {
+        let fonts = match &self.sty {
+            Some(sty) => sty.fonts(),
+            None => {
+                ui.heading("No file loaded");
+                ui.add_space(8.0);
+                ui.label("Open a .sty file with the field above, or drag one onto this window.");
+                return;
+            }
+        };
+
+        if fonts.is_empty() {
+            ui.heading("No fonts");
+            ui.label("This file has no FONB font section.");
+            return;
+        }
+        if self.selected_font >= fonts.len() {
+            self.selected_font = fonts.len() - 1;
+        }
+
+        ui.heading("Text preview");
+        ui.label("Render a line of text with the original bitmap font. Lower case is drawn as upper case when enabled.");
+        ui.add_space(4.0);
+
+        ui.horizontal(|ui| {
+            ui.label("Font");
+            egui::ComboBox::from_id_salt("text-font")
+                .selected_text(format!("Font {}", self.selected_font))
+                .show_ui(ui, |ui| {
+                    for (index, font) in fonts.iter().enumerate() {
+                        ui.selectable_value(
+                            &mut self.selected_font,
+                            index,
+                            format!("Font {index} ({} slots)", font.size),
+                        );
+                    }
+                });
+            ui.separator();
+            ui.checkbox(&mut self.text_uppercase, "Upper case");
+            ui.checkbox(&mut self.text_checkerboard, "Checkerboard");
+        });
+
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::Slider::new(&mut self.text_scale, 1.0..=6.0)
+                    .text("Scale")
+                    .fixed_decimals(1),
+            );
+            ui.separator();
+            ui.add(
+                egui::Slider::new(&mut self.text_space_advance, 1.0..=32.0)
+                    .text("Space advance")
+                    .fixed_decimals(1),
+            );
+        });
+
+        ui.add(
+            egui::TextEdit::multiline(&mut self.preview_text)
+                .desired_rows(3)
+                .desired_width(f32::INFINITY)
+                .hint_text("Type text to preview"),
+        );
+        ui.add_space(6.0);
+
+        let font_index = self.selected_font;
+        let lines = self.layout_text(
+            ui,
+            font_index,
+            self.text_scale,
+            self.text_uppercase,
+            self.text_space_advance,
+        );
+        let content_width = lines.iter().map(|line| line.width).fold(0.0f32, f32::max);
+        let content_height = lines.iter().map(|line| line.height).sum::<f32>()
+            + lines.len().saturating_sub(1) as f32 * 6.0;
+
+        let padding = 16.0;
+        let canvas_width = (content_width + padding * 2.0).max(ui.available_width());
+        let canvas_height = (content_height + padding * 2.0).max(120.0);
+
+        egui::ScrollArea::both().show(ui, |ui| {
+            let (rect, _) =
+                ui.allocate_exact_size(Vec2::new(canvas_width, canvas_height), Sense::hover());
+            if self.text_checkerboard {
+                paint_checkerboard(ui, rect, 8.0);
+            } else {
+                ui.painter()
+                    .rect_filled(rect, 0.0, Color32::from_rgb(24, 24, 24));
+            }
+
+            let mut y = rect.top() + padding;
+            for line in &lines {
+                let mut x = rect.left() + padding;
+                for piece in &line.pieces {
+                    match piece {
+                        TextPiece::Glyph { font, glyph, size } => {
+                            if let Some(texture) =
+                                self.ensure_glyph_texture(ui.ctx(), *font, *glyph)
+                            {
+                                let image_rect = Rect::from_min_size(egui::pos2(x, y), *size);
+                                egui::Image::from_texture((texture.id(), *size))
+                                    .texture_options(TextureOptions::NEAREST)
+                                    .paint_at(ui, image_rect);
+                            }
+                            x += size.x;
+                        }
+                        TextPiece::Space { width } => x += width,
+                        TextPiece::Fallback {
+                            text,
+                            font_id,
+                            size,
+                        } => {
+                            ui.painter().text(
+                                egui::pos2(x, y),
+                                egui::Align2::LEFT_TOP,
+                                text,
+                                font_id.clone(),
+                                Color32::from_gray(200),
+                            );
+                            x += size.x;
+                        }
+                    }
+                }
+                y += line.height + 6.0;
+            }
+        });
+    }
+
+    fn layout_text(
+        &self,
+        ui: &egui::Ui,
+        font: usize,
+        scale: f32,
+        uppercase: bool,
+        space_advance: f32,
+    ) -> Vec<TextLine> {
+        let Some(sty) = &self.sty else {
+            return Vec::new();
+        };
+        let fallback_size = 14.0 * scale;
+        let fallback_font = egui::FontId::proportional(fallback_size);
+        let mut lines = Vec::new();
+
+        for raw_line in self.preview_text.split('\n') {
+            let mut pieces = Vec::new();
+            let mut width = 0.0f32;
+            let mut height = 0.0f32;
+
+            for raw in raw_line.chars() {
+                // The game's `ß` has its own glyph; expanding it to `SS`
+                // would be wrong, so leave it alone.
+                let ch = if uppercase && raw != 'ß' {
+                    raw.to_uppercase().next().unwrap_or(raw)
+                } else {
+                    raw
+                };
+
+                if ch == ' ' {
+                    let advance = space_advance * scale;
+                    pieces.push(TextPiece::Space { width: advance });
+                    width += advance;
+                    continue;
+                }
+                if ch == '\t' {
+                    let advance = space_advance * scale * 4.0;
+                    pieces.push(TextPiece::Space { width: advance });
+                    width += advance;
+                    continue;
+                }
+
+                let glyph = sty
+                    .font_char_glyph(font, ch)
+                    .filter(|glyph| {
+                        sty.font_glyph_sprite_index(font, *glyph)
+                            .and_then(|index| sty.sprite_entry(index))
+                            .map(|entry| !entry.is_empty())
+                            .unwrap_or(false)
+                    })
+                    .filter(|glyph| self.glyph_is_visible(font, *glyph));
+
+                if let Some(glyph) = glyph {
+                    let entry = sty
+                        .font_glyph_sprite_index(font, glyph)
+                        .and_then(|index| sty.sprite_entry(index));
+                    if let Some(entry) = entry {
+                        let size =
+                            Vec2::new(entry.width as f32 * scale, entry.height as f32 * scale);
+                        width += size.x;
+                        height = height.max(size.y);
+                        pieces.push(TextPiece::Glyph { font, glyph, size });
+                        continue;
+                    }
+                }
+
+                let text = ch.to_string();
+                let size = ui.fonts(|fonts| {
+                    fonts
+                        .layout_no_wrap(text.clone(), fallback_font.clone(), Color32::GRAY)
+                        .size()
+                });
+                width += size.x;
+                height = height.max(size.y);
+                pieces.push(TextPiece::Fallback {
+                    text,
+                    font_id: fallback_font.clone(),
+                    size,
+                });
+            }
+
+            lines.push(TextLine {
+                pieces,
+                width,
+                height: height.max(fallback_size),
+            });
+        }
+
+        lines
+    }
+
     fn overview(&mut self, ui: &mut egui::Ui) {
         let Some(sty) = &self.sty else {
             ui.heading("No file loaded");
@@ -740,6 +1516,11 @@ impl eframe::App for App {
 
         match self.tab {
             Tab::Fonts => self.fonts_tab(ctx),
+            Tab::Sprites => self.sprites_tab(ctx),
+            Tab::Palettes => self.palettes_tab(ctx),
+            Tab::Text => {
+                egui::CentralPanel::default().show(ctx, |ui| self.text_tab(ui));
+            }
             Tab::Overview => {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     egui::ScrollArea::vertical().show(ui, |ui| self.overview(ui));
@@ -747,6 +1528,24 @@ impl eframe::App for App {
             }
         }
     }
+}
+
+const SPRITE_CATEGORIES: [&str; 6] = ["Car", "Ped", "Code object", "Map object", "User", "Font"];
+
+fn sprite_category(sty: &StyFile, index: usize) -> Option<&'static str> {
+    let bases = sty.sprite_graphic_bases()?;
+    let counts = sty.sprite_graphic_counts()?;
+    for category in 0..6 {
+        let count = counts[category] as usize;
+        if count == 0 {
+            continue;
+        }
+        let start = bases[category] as usize;
+        if index >= start && index < start + count {
+            return Some(SPRITE_CATEGORIES[category]);
+        }
+    }
+    None
 }
 
 fn glyph_label(glyph: usize) -> String {
@@ -805,5 +1604,97 @@ fn format_bytes(bytes: usize) -> String {
         format!("{:.1} KiB", bytes / KIB)
     } else {
         format!("{} B", bytes as usize)
+    }
+}
+
+#[cfg(test)]
+mod ui_tests {
+    use super::*;
+
+    fn push_section(data: &mut Vec<u8>, kind: &[u8; 4], section_data: &[u8]) {
+        data.extend_from_slice(kind);
+        data.extend_from_slice(&(section_data.len() as u32).to_le_bytes());
+        data.extend_from_slice(section_data);
+    }
+
+    fn synthetic_sty() -> Vec<u8> {
+        let mut file = Vec::new();
+        file.extend_from_slice(b"GBST");
+        file.extend_from_slice(&700u16.to_le_bytes());
+
+        let mut ppal = vec![0u8; 65536];
+        ppal[256 + 2] = 255; // colour 1 is red
+        ppal[256 + 3] = 255;
+        push_section(&mut file, b"PPAL", &ppal);
+
+        // One user sprite and one font glyph.
+        let mut sprb = Vec::new();
+        for count in [0u16, 0, 0, 0, 1, 1] {
+            sprb.extend_from_slice(&count.to_le_bytes());
+        }
+        push_section(&mut file, b"SPRB", &sprb);
+
+        let mut fonb = Vec::new();
+        fonb.extend_from_slice(&1u16.to_le_bytes());
+        fonb.extend_from_slice(&1u16.to_le_bytes());
+        push_section(&mut file, b"FONB", &fonb);
+
+        push_section(&mut file, b"PALX", &vec![0u8; 32768]);
+
+        let mut sprg = vec![0u8; 512];
+        sprg[0] = 1;
+        sprg[256] = 1;
+        push_section(&mut file, b"SPRG", &sprg);
+
+        let mut sprx = Vec::new();
+        for data_ptr in [0u32, 256] {
+            sprx.extend_from_slice(&data_ptr.to_le_bytes());
+            sprx.push(1);
+            sprx.push(1);
+            sprx.extend_from_slice(&[0, 0]);
+        }
+        push_section(&mut file, b"SPRX", &sprx);
+
+        let mut palb = Vec::new();
+        for count in [0u16, 2, 0, 0, 0, 0, 0, 0] {
+            palb.extend_from_slice(&count.to_le_bytes());
+        }
+        push_section(&mut file, b"PALB", &palb);
+
+        file
+    }
+
+    #[test]
+    fn every_tab_renders_without_panicking() {
+        let data = synthetic_sty();
+        let sty = StyFile::parse(&data).unwrap();
+
+        let mut app = App::new(None);
+        app.file_size = data.len();
+        app.palettes = sty.extract_palette_data();
+        app.sty = Some(sty);
+        app.preview_text = "! !\n!?".to_string();
+
+        let ctx = egui::Context::default();
+        for tab in [
+            Tab::Fonts,
+            Tab::Sprites,
+            Tab::Palettes,
+            Tab::Text,
+            Tab::Overview,
+        ] {
+            app.tab = tab;
+            let _ = ctx.run(egui::RawInput::default(), |ctx| match tab {
+                Tab::Fonts => app.fonts_tab(ctx),
+                Tab::Sprites => app.sprites_tab(ctx),
+                Tab::Palettes => app.palettes_tab(ctx),
+                Tab::Text => {
+                    egui::CentralPanel::default().show(ctx, |ui| app.text_tab(ui));
+                }
+                Tab::Overview => {
+                    egui::CentralPanel::default().show(ctx, |ui| app.overview(ui));
+                }
+            });
+        }
     }
 }

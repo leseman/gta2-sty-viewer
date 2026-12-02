@@ -1,0 +1,13 @@
+[package]
+name = "sty-viewer"
+version = "0.1.0"
+edition = "2021"
+description = "A small viewer for GTA2 STY style files, with support for the frontend fstyle.sty"
+license = "MIT"
+publish = false
+
+[dependencies]
+eframe = "0.31"
+
+[profile.release]
+opt-level = 2

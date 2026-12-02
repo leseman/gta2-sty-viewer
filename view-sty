@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Run the viewer from the source tree.
+#
+# Usage:
+#   ./view-sty "/path/to/GTA2/data/fstyle.sty"
+#   ./view-sty                    # uses data/fstyle.sty if it exists locally
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")"
+
+if [ "$#" -eq 0 ] && [ -f data/fstyle.sty ]; then
+    set -- data/fstyle.sty
+fi
+
+exec cargo run --release --bin sty-viewer -- "$@"

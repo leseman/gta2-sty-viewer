@@ -128,7 +128,7 @@ sty-viewer "/path/to/GTA2/data/fstyle.sty"
 The repository is initialized and published as a private GitHub repository:
 
 ```text
-https://github.com/leseman/sty-viewer
+https://github.com/leseman/gta2-sty-viewer
 ```
 
 - [x] GitHub CLI authenticated as `leseman`

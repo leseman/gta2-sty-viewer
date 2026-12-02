@@ -11,7 +11,7 @@ use eframe::egui::{
     TextureOptions, Vec2,
 };
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use sty::{char_for_glyph, PaletteData, StyFile};
 
 const GLYPH_CELL: f32 = 84.0;
@@ -79,6 +79,7 @@ struct App {
     sty: Option<StyFile>,
     palettes: Option<PaletteData>,
     error: Option<String>,
+    notice: Option<String>,
     tab: Tab,
     selected_font: usize,
     selected_glyph: usize,
@@ -102,6 +103,10 @@ struct App {
 
 impl App {
     fn new(initial_path: Option<PathBuf>) -> Self {
+        Self::new_inner(initial_path, true)
+    }
+
+    fn new_inner(initial_path: Option<PathBuf>, restore_last: bool) -> Self {
         let mut app = Self {
             path_field: String::new(),
             loaded_path: None,
@@ -109,6 +114,7 @@ impl App {
             sty: None,
             palettes: None,
             error: None,
+            notice: None,
             tab: Tab::Fonts,
             selected_font: 0,
             selected_glyph: 0,
@@ -130,8 +136,11 @@ impl App {
             text_checkerboard: false,
         };
 
+        let restored = restore_last.then(restore_last_path).flatten();
         let default_path = PathBuf::from("data/fstyle.sty");
-        let path = initial_path.or_else(|| default_path.exists().then_some(default_path));
+        let path = initial_path
+            .or(restored)
+            .or_else(|| default_path.exists().then_some(default_path));
         if let Some(path) = path {
             app.load_path(path);
         }
@@ -171,7 +180,9 @@ impl App {
                 });
                 self.sty = Some(sty);
                 self.palettes = palettes;
+                remember_last_path(&path);
                 self.loaded_path = Some(path);
+                self.notice = None;
                 self.selected_font = 0;
                 self.selected_glyph = 0;
                 self.selected_sprite = 0;
@@ -188,7 +199,178 @@ impl App {
                 self.glyph_visibility.clear();
                 self.sprite_textures.clear();
                 self.loaded_path = Some(path);
+                self.notice = None;
                 self.error = Some(error);
+            }
+        }
+    }
+
+    fn browse_for_file(&mut self) {
+        let mut dialog = rfd::FileDialog::new()
+            .set_title("Open a GTA2 STY file")
+            .add_filter("GTA2 STY files", &["sty"])
+            .add_filter("All files", &["*"]);
+        if let Some(parent) = self.loaded_path.as_ref().and_then(|path| path.parent()) {
+            dialog = dialog.set_directory(parent);
+        }
+        if let Some(path) = dialog.pick_file() {
+            self.load_path(path);
+        }
+    }
+
+    fn export_font_sheet(&mut self, font: usize) {
+        let items = match (&self.sty, &self.palettes) {
+            (Some(sty), Some(palettes)) => sty
+                .fonts()
+                .get(font)
+                .map(|info| {
+                    (0..info.size as usize)
+                        .filter_map(|glyph| {
+                            let sprite = sty.parse_font_glyph(palettes, font, glyph)?;
+                            sprite.has_visible_pixels().then_some((
+                                sprite.width,
+                                sprite.height,
+                                sprite.pixels,
+                            ))
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        if items.is_empty() {
+            self.error = Some("This font has no visible glyphs to export.".to_string());
+            self.notice = None;
+            return;
+        }
+
+        let Some(path) = save_png_dialog(&format!("font-{font}-sheet.png"), "Export font sheet")
+        else {
+            return;
+        };
+        let result = build_sheet(&items)
+            .ok_or_else(|| "Could not build the font sheet.".to_string())
+            .and_then(|(width, height, pixels)| write_png(&path, width, height, pixels));
+        self.report_export(path, result);
+    }
+
+    fn export_sprite_sheet(&mut self) {
+        let total = self.sprite_count(self.show_font_sprites);
+        let items = match (&self.sty, &self.palettes) {
+            (Some(sty), Some(palettes)) => (0..total)
+                .filter_map(|index| {
+                    let sprite = sty.parse_sprite(palettes, index)?;
+                    sprite.has_visible_pixels().then_some((
+                        sprite.width,
+                        sprite.height,
+                        sprite.pixels,
+                    ))
+                })
+                .collect::<Vec<_>>(),
+            _ => Vec::new(),
+        };
+        if items.is_empty() {
+            self.error = Some("There are no visible sprites to export.".to_string());
+            self.notice = None;
+            return;
+        }
+
+        let name = if self.show_font_sprites {
+            "all-sprites-sheet.png"
+        } else {
+            "sprites-sheet.png"
+        };
+        let Some(path) = save_png_dialog(name, "Export sprite sheet") else {
+            return;
+        };
+        let result = build_sheet(&items)
+            .ok_or_else(|| "Could not build the sprite sheet.".to_string())
+            .and_then(|(width, height, pixels)| write_png(&path, width, height, pixels));
+        self.report_export(path, result);
+    }
+
+    fn export_glyph_png(&mut self, font: usize, glyph: usize) {
+        let sprite = match (&self.sty, &self.palettes) {
+            (Some(sty), Some(palettes)) => sty.parse_font_glyph(palettes, font, glyph),
+            _ => None,
+        };
+        let Some(sprite) = sprite.filter(|sprite| sprite.has_visible_pixels()) else {
+            self.error = Some("This glyph has no visible pixels to export.".to_string());
+            self.notice = None;
+            return;
+        };
+        let Some(path) = save_png_dialog(
+            &format!("font-{font}-glyph-{glyph}.png"),
+            "Save glyph image",
+        ) else {
+            return;
+        };
+        let result = write_png(
+            &path,
+            sprite.width as u32,
+            sprite.height as u32,
+            sprite.pixels,
+        );
+        self.report_export(path, result);
+    }
+
+    fn export_sprite_png(&mut self, index: usize) {
+        let sprite = match (&self.sty, &self.palettes) {
+            (Some(sty), Some(palettes)) => sty.parse_sprite(palettes, index),
+            _ => None,
+        };
+        let Some(sprite) = sprite.filter(|sprite| sprite.has_visible_pixels()) else {
+            self.error = Some("This sprite has no visible pixels to export.".to_string());
+            self.notice = None;
+            return;
+        };
+        let Some(path) = save_png_dialog(&format!("sprite-{index}.png"), "Save sprite image")
+        else {
+            return;
+        };
+        let result = write_png(
+            &path,
+            sprite.width as u32,
+            sprite.height as u32,
+            sprite.pixels,
+        );
+        self.report_export(path, result);
+    }
+
+    fn export_palette_png(&mut self) {
+        let Some(palettes) = &self.palettes else {
+            return;
+        };
+
+        let (name, colours) = match self.palette_mode {
+            PaletteMode::Virtual => (
+                format!("palette-virtual-{}.png", self.selected_virtual_palette),
+                palettes.rgb_palette(self.selected_virtual_palette).to_vec(),
+            ),
+            PaletteMode::Physical => (
+                format!("palette-physical-{}.png", self.selected_physical_palette),
+                (0..256)
+                    .map(|index| palettes.colour(self.selected_physical_palette, index))
+                    .collect(),
+            ),
+        };
+        let Some(path) = save_png_dialog(&name, "Export palette") else {
+            return;
+        };
+        let (width, height, pixels) = palette_png(&colours);
+        let result = write_png(&path, width, height, pixels);
+        self.report_export(path, result);
+    }
+
+    fn report_export(&mut self, path: PathBuf, result: Result<(), String>) {
+        match result {
+            Ok(()) => {
+                self.error = None;
+                self.notice = Some(format!("Saved {}", path.display()));
+            }
+            Err(error) => {
+                self.notice = None;
+                self.error = Some(format!("Could not save {}: {error}", path.display()));
             }
         }
     }
@@ -283,6 +465,7 @@ impl App {
 
     fn toolbar(&mut self, ctx: &egui::Context) {
         let mut load_requested = false;
+        let mut browse_requested = false;
 
         egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
             ui.add_space(5.0);
@@ -291,12 +474,15 @@ impl App {
                 let edit = ui.add(
                     egui::TextEdit::singleline(&mut self.path_field)
                         .hint_text("Path to fstyle.sty or another .sty file")
-                        .desired_width((ui.available_width() - 90.0).max(220.0)),
+                        .desired_width((ui.available_width() - 180.0).max(220.0)),
                 );
                 let entered =
                     edit.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
                 if ui.button("Load").clicked() || entered {
                     load_requested = true;
+                }
+                if ui.button("Browse…").clicked() {
+                    browse_requested = true;
                 }
             });
 
@@ -326,10 +512,15 @@ impl App {
             if let Some(error) = &self.error {
                 ui.colored_label(Color32::from_rgb(235, 110, 110), error);
             }
+            if let Some(notice) = &self.notice {
+                ui.colored_label(Color32::from_rgb(120, 200, 120), notice);
+            }
             ui.add_space(3.0);
         });
 
-        if load_requested {
+        if browse_requested {
+            self.browse_for_file();
+        } else if load_requested {
             let path = self.path_field.trim().to_string();
             if path.is_empty() {
                 self.error = Some("Enter the path to a .sty file.".to_string());
@@ -419,6 +610,7 @@ impl App {
             return;
         };
 
+        let font_index = self.selected_font;
         ui.horizontal(|ui| {
             ui.heading(format!("Font {}", self.selected_font));
             ui.label(format!(
@@ -427,11 +619,13 @@ impl App {
             ));
             ui.separator();
             ui.checkbox(&mut self.hide_empty, "Hide empty slots");
+            if ui.button("Export font sheet…").clicked() {
+                self.export_font_sheet(font_index);
+            }
         });
         ui.label("Click a glyph to inspect it. Checkerboard = transparency.");
         ui.add_space(4.0);
 
-        let font_index = self.selected_font;
         let mut glyphs: Vec<usize> = (0..font.size as usize).collect();
         if self.hide_empty {
             glyphs.retain(|glyph| self.glyph_visible(font_index, *glyph));
@@ -636,6 +830,19 @@ impl App {
                 }
             });
 
+        ui.horizontal(|ui| {
+            if ui.button("Save PNG…").clicked() {
+                self.export_glyph_png(font_index, glyph);
+            }
+            if let Some(virtual_palette) = virtual_palette {
+                if ui.button("Show palette").clicked() {
+                    self.palette_mode = PaletteMode::Virtual;
+                    self.selected_virtual_palette = virtual_palette;
+                    self.tab = Tab::Palettes;
+                }
+            }
+        });
+
         ui.separator();
         ui.horizontal(|ui| {
             ui.label("Zoom");
@@ -715,6 +922,10 @@ impl App {
                     .map(|sty| sty.sprite_index_count())
                     .unwrap_or(0)
             ));
+            ui.separator();
+            if ui.button("Export sheet…").clicked() {
+                self.export_sprite_sheet();
+            }
         });
         ui.horizontal(|ui| {
             ui.checkbox(&mut self.show_font_sprites, "Include font sprites");
@@ -888,6 +1099,19 @@ impl App {
                 }
             });
 
+        ui.horizontal(|ui| {
+            if ui.button("Save PNG…").clicked() {
+                self.export_sprite_png(index);
+            }
+            if let Some(virtual_palette) = virtual_palette {
+                if ui.button("Show palette").clicked() {
+                    self.palette_mode = PaletteMode::Virtual;
+                    self.selected_virtual_palette = virtual_palette;
+                    self.tab = Tab::Palettes;
+                }
+            }
+        });
+
         ui.separator();
         ui.horizontal(|ui| {
             ui.label("Zoom");
@@ -960,6 +1184,7 @@ impl App {
         let mut physical_selected = self
             .selected_physical_palette
             .min(physical_count.saturating_sub(1) as u16);
+        let mut export_requested = false;
 
         ui.heading("Palette browser");
         ui.horizontal(|ui| {
@@ -1002,7 +1227,13 @@ impl App {
             PaletteMode::Virtual => format!("Virtual palette {virtual_selected}"),
             PaletteMode::Physical => format!("Physical palette {physical_selected}"),
         };
-        ui.strong(title);
+        ui.horizontal(|ui| {
+            ui.strong(title);
+            ui.separator();
+            if ui.button("Export PNG…").clicked() {
+                export_requested = true;
+            }
+        });
 
         egui::ScrollArea::vertical().show(ui, |ui| {
             egui::Grid::new("palette-swatches")
@@ -1047,6 +1278,10 @@ impl App {
         self.palette_mode = mode;
         self.selected_virtual_palette = virtual_selected;
         self.selected_physical_palette = physical_selected;
+
+        if export_requested {
+            self.export_palette_png();
+        }
     }
 
     fn palette_info(&mut self, ui: &mut egui::Ui) {
@@ -1607,6 +1842,173 @@ fn format_bytes(bytes: usize) -> String {
     }
 }
 
+fn config_file() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("STY_VIEWER_CONFIG") {
+        return Some(PathBuf::from(path));
+    }
+
+    #[cfg(target_os = "macos")]
+    let base = std::env::var_os("HOME")
+        .map(|home| PathBuf::from(home).join("Library/Application Support"));
+    #[cfg(target_os = "windows")]
+    let base = std::env::var_os("APPDATA").map(PathBuf::from);
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")));
+
+    base.map(|base| base.join("sty-viewer").join("last-file"))
+}
+
+fn restore_last_path() -> Option<PathBuf> {
+    let saved = std::fs::read_to_string(config_file()?).ok()?;
+    let path = PathBuf::from(saved.trim());
+    path.is_file().then_some(path)
+}
+
+fn remember_last_path(path: &Path) {
+    let Some(config) = config_file() else {
+        return;
+    };
+    if let Some(parent) = config.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(config, path.to_string_lossy().as_bytes());
+}
+
+fn save_png_dialog(default_name: &str, title: &str) -> Option<PathBuf> {
+    let path = rfd::FileDialog::new()
+        .set_title(title)
+        .add_filter("PNG image", &["png"])
+        .set_file_name(default_name)
+        .save_file()?;
+    Some(if path.extension().is_none() {
+        path.with_extension("png")
+    } else {
+        path
+    })
+}
+
+fn write_png(path: &Path, width: u32, height: u32, pixels: Vec<u8>) -> Result<(), String> {
+    let image = image::RgbaImage::from_raw(width, height, pixels)
+        .ok_or_else(|| "invalid image buffer".to_string())?;
+    image
+        .save_with_format(path, image::ImageFormat::Png)
+        .map_err(|error| error.to_string())
+}
+
+#[derive(Default)]
+struct SheetRow {
+    items: Vec<usize>,
+    height: u32,
+}
+
+fn build_sheet(items: &[(u16, u16, Vec<u8>)]) -> Option<(u32, u32, Vec<u8>)> {
+    if items.is_empty() {
+        return None;
+    }
+
+    const PADDING: u32 = 2;
+    const TARGET_WIDTH: u32 = 1024;
+
+    let mut rows: Vec<SheetRow> = Vec::new();
+    let mut current = SheetRow {
+        items: Vec::new(),
+        height: 0,
+    };
+    let mut current_width = 0u32;
+
+    for (index, (width, height, _)) in items.iter().enumerate() {
+        let width = *width as u32;
+        let height = *height as u32;
+        if width == 0 || height == 0 {
+            continue;
+        }
+        if !current.items.is_empty() && current_width + PADDING + width > TARGET_WIDTH {
+            rows.push(std::mem::take(&mut current));
+            current_width = 0;
+        }
+        current_width += if current.items.is_empty() {
+            width
+        } else {
+            PADDING + width
+        };
+        current.height = current.height.max(height);
+        current.items.push(index);
+    }
+    if !current.items.is_empty() {
+        rows.push(current);
+    }
+    if rows.is_empty() {
+        return None;
+    }
+
+    let content_width = rows
+        .iter()
+        .map(|row| {
+            row.items
+                .iter()
+                .map(|index| items[*index].0 as u32)
+                .sum::<u32>()
+                + PADDING * row.items.len().saturating_sub(1) as u32
+        })
+        .max()
+        .unwrap_or(0);
+    let width = content_width + PADDING * 2;
+    let height = rows.iter().map(|row| row.height).sum::<u32>() + PADDING * (rows.len() as u32 + 1);
+    let mut sheet = vec![0u8; (width * height * 4) as usize];
+
+    let mut y = PADDING;
+    for row in &rows {
+        let mut x = PADDING;
+        for index in &row.items {
+            let (item_width, item_height, pixels) = &items[*index];
+            let item_width = *item_width as u32;
+            let item_height = *item_height as u32;
+            if pixels.len() < (item_width * item_height * 4) as usize {
+                continue;
+            }
+
+            for line in 0..item_height {
+                let source = (line * item_width * 4) as usize;
+                let destination = ((y + line) * width + x) as usize * 4;
+                let length = (item_width * 4) as usize;
+                sheet[destination..destination + length]
+                    .copy_from_slice(&pixels[source..source + length]);
+            }
+            x += item_width + PADDING;
+        }
+        y += row.height + PADDING;
+    }
+
+    Some((width, height, sheet))
+}
+
+fn palette_png(colours: &[[u8; 3]]) -> (u32, u32, Vec<u8>) {
+    const CELL: u32 = 16;
+    const COLUMNS: u32 = 16;
+    let rows = (colours.len() as u32).div_ceil(COLUMNS).max(1);
+    let width = COLUMNS * CELL;
+    let height = rows * CELL;
+    let mut pixels = vec![0u8; (width * height * 4) as usize];
+
+    for (index, colour) in colours.iter().enumerate() {
+        let column = index as u32 % COLUMNS;
+        let row = index as u32 / COLUMNS;
+        for y in 0..CELL {
+            for x in 0..CELL {
+                let offset = (((row * CELL + y) * width + column * CELL + x) * 4) as usize;
+                pixels[offset] = colour[0];
+                pixels[offset + 1] = colour[1];
+                pixels[offset + 2] = colour[2];
+                pixels[offset + 3] = 255;
+            }
+        }
+    }
+
+    (width, height, pixels)
+}
+
 #[cfg(test)]
 mod ui_tests {
     use super::*;
@@ -1664,12 +2066,81 @@ mod ui_tests {
         file
     }
 
+    fn pixel(sheet: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
+        let offset = ((y * width + x) * 4) as usize;
+        [
+            sheet[offset],
+            sheet[offset + 1],
+            sheet[offset + 2],
+            sheet[offset + 3],
+        ]
+    }
+
+    #[test]
+    fn pack_sheet_items_without_overlap() {
+        let items = vec![
+            (1u16, 1u16, vec![255, 0, 0, 255]),
+            (1u16, 1u16, vec![0, 0, 255, 255]),
+        ];
+        let (width, height, sheet) = build_sheet(&items).unwrap();
+        assert_eq!((width, height), (8, 5));
+        assert_eq!(pixel(&sheet, width, 2, 2), [255, 0, 0, 255]);
+        assert_eq!(pixel(&sheet, width, 5, 2), [0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn palette_png_has_16_by_16_cells() {
+        let colours = (0..256)
+            .map(|index| [index as u8, 0, 0])
+            .collect::<Vec<_>>();
+        let (width, height, sheet) = palette_png(&colours);
+        assert_eq!((width, height), (256, 256));
+        assert_eq!(pixel(&sheet, width, 0, 0), [0, 0, 0, 255]);
+        assert_eq!(pixel(&sheet, width, 16, 0), [1, 0, 0, 255]);
+        assert_eq!(pixel(&sheet, width, 0, 16), [16, 0, 0, 255]);
+    }
+
+    #[test]
+    fn writes_exported_png_files() {
+        let directory =
+            std::env::temp_dir().join(format!("sty-viewer-png-test-{}", std::process::id()));
+        let path = directory.join("export.png");
+        std::fs::create_dir_all(&directory).unwrap();
+
+        write_png(&path, 2, 1, vec![255, 0, 0, 255, 0, 255, 0, 255]).unwrap();
+
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn remembers_and_restores_the_last_file() {
+        let directory =
+            std::env::temp_dir().join(format!("sty-viewer-test-{}", std::process::id()));
+        let config = directory.join("last-file");
+        let sty = directory.join("example.sty");
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(&sty, synthetic_sty()).unwrap();
+        std::env::set_var("STY_VIEWER_CONFIG", &config);
+
+        remember_last_path(&sty);
+        assert_eq!(restore_last_path(), Some(sty.clone()));
+
+        let app = App::new_inner(None, true);
+        assert_eq!(app.loaded_path, Some(sty));
+        assert!(app.sty.is_some());
+
+        std::env::remove_var("STY_VIEWER_CONFIG");
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
     #[test]
     fn every_tab_renders_without_panicking() {
         let data = synthetic_sty();
         let sty = StyFile::parse(&data).unwrap();
 
-        let mut app = App::new(None);
+        let mut app = App::new_inner(None, false);
         app.file_size = data.len();
         app.palettes = sty.extract_palette_data();
         app.sty = Some(sty);

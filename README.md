@@ -10,9 +10,11 @@ it has no tiles, cars or map sections and uses a different font layout.
 
 ## Status
 
-Phase 2 is implemented. The viewer can:
+Phase 3 is in progress. The viewer can now:
 
-- load a `.sty` file from the command line, a path field, or drag-and-drop;
+- load a `.sty` file from the command line, a path field, a native file
+  browser, or drag-and-drop;
+- reopen the last successfully loaded file automatically;
 - show the file header, section inventory, sprite ranges, fonts and palette
   summary;
 - list the fonts in a file, including `fstyle.sty`'s 14 fonts;
@@ -23,17 +25,20 @@ Phase 2 is implemented. The viewer can:
   offset, palette and zoomed preview for each sprite;
 - browse virtual and physical palettes as 256-colour swatch grids, including
   the virtual-to-physical mapping and the list of used physical palettes;
+- jump from a glyph or sprite directly to its palette;
 - preview text with the original bitmap fonts, with font, scale, upper-case,
   space-advance and checkerboard controls;
+- export font sheets, sprite sheets, individual glyphs and sprites, and
+  palettes as PNG images;
 - hide empty glyph slots and handle one-glyph fonts, empty slots or styles
   without tiles without failing.
 
 Planned next:
 
-1. Add font-sheet and sprite-sheet export.
-2. Add palette export and sprite-to-palette cross-linking.
-3. Add text alignment and multi-line spacing options.
-4. Polish the UI and add screenshots to the README.
+1. Add text alignment and multi-line spacing options.
+2. Add BMP export and customizable sheet background colours.
+3. Add screenshots to the README.
+4. Polish keyboard navigation and the overall UI.
 
 ## Requirements
 
@@ -78,8 +83,30 @@ export PATH="$HOME/.cargo/bin:$PATH"
 ```
 
 You can also launch it without an argument, type a path into the field at the
-top, or drag a `.sty` file onto the window. If a local `data/fstyle.sty` exists,
-the viewer loads it automatically when no argument is given.
+top, choose **Browse…**, or drag a `.sty` file onto the window. If a local
+`data/fstyle.sty` exists, the viewer loads it automatically when no argument is
+given.
+
+The viewer remembers the last file it loaded successfully and opens it again on
+the next launch. The remembered path is stored in the platform configuration
+directory:
+
+- macOS: `~/Library/Application Support/sty-viewer/last-file`
+- Linux: `$XDG_CONFIG_HOME/sty-viewer/last-file`, or `~/.config/...`
+- Windows: `%APPDATA%\sty-viewer\last-file`
+
+Set `STY_VIEWER_CONFIG` to a file path to override that location. A command-line
+argument always takes priority over the remembered file.
+
+## Exporting images
+
+The Fonts and Sprites tabs can export a PNG sheet, and their inspectors can save
+the selected glyph or sprite as a PNG. The Palettes tab exports the current
+virtual or physical palette as a 16×16 swatch image. Use **Show palette** in an
+inspector to jump straight to the palette used by that glyph or sprite.
+
+Exports go wherever you choose in the save dialog. They are not part of the
+repository and never modify the `.sty` file.
 
 ## Data policy
 
@@ -92,9 +119,7 @@ This is a code-only project. Game files are never committed:
 
 ## Credits
 
-The STY format research and the original parser prototype were developed in the
-author's separate GTA2 reverse-engineering project. This repository contains
-only the standalone viewer. See `PLAN.md` for the format notes and phases.
+The STY format parser was purely developed for research purposes. Most current STY viewers cannot handle the fstyle.sty file format, this one does.
 
 GTA2 is a trademark of Take-Two Interactive. This is an unofficial
 reverse-engineering and preservation tool and is not affiliated with Rockstar

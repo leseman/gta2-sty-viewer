@@ -118,7 +118,7 @@ https://github.com/leseman/sty-viewer
 - [x] Initial scaffold committed and pushed
 - [x] `git ls-files` contains no game assets or binaries
 - [x] README explains that the user must supply their own `.sty` file
-- [ ] CI passes on a clean clone
+- [x] CI passes on a clean clone (fmt, check, clippy, tests)
 - [ ] inspect the repository in the browser
 - [ ] optionally make the repository public after the audit:
       `gh repo edit --visibility public --accept-visibility-change-consequences`

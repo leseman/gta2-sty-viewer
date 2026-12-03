@@ -1049,30 +1049,40 @@ impl StyFile {
                 break;
             }
 
-            let mut instructions = Vec::with_capacity(count);
             for size_bytes in index_data[sizes_offset..sizes_end].as_chunks::<2>().0 {
-                let _length = u16::from_le_bytes([size_bytes[0], size_bytes[1]]) as usize;
-                if store_offset + 3 > store_data.len() {
+                let delta_size = u16::from_le_bytes([size_bytes[0], size_bytes[1]]) as usize;
+                let delta_end = store_offset + delta_size;
+                if delta_end > store_data.len() {
                     break;
                 }
-                let offset =
-                    u16::from_le_bytes([store_data[store_offset], store_data[store_offset + 1]]);
-                let data_length = store_data[store_offset + 2] as usize;
-                let data_end = store_offset + 3 + data_length;
-                if data_end > store_data.len() {
-                    break;
-                }
-                instructions.push(StyDeltaInstruction {
-                    offset,
-                    data: store_data[store_offset + 3..data_end].to_vec(),
-                });
-                store_offset = data_end;
-            }
 
-            sets.push(StyCarDelta {
-                sprite,
-                instructions,
-            });
+                let mut instructions = Vec::new();
+                while store_offset < delta_end {
+                    if store_offset + 3 > delta_end {
+                        break;
+                    }
+                    let offset = u16::from_le_bytes([
+                        store_data[store_offset],
+                        store_data[store_offset + 1],
+                    ]);
+                    let data_length = store_data[store_offset + 2] as usize;
+                    let data_end = store_offset + 3 + data_length;
+                    if data_end > delta_end {
+                        break;
+                    }
+                    instructions.push(StyDeltaInstruction {
+                        offset,
+                        data: store_data[store_offset + 3..data_end].to_vec(),
+                    });
+                    store_offset = data_end;
+                }
+                store_offset = delta_end;
+
+                sets.push(StyCarDelta {
+                    sprite,
+                    instructions,
+                });
+            }
             index_offset = sizes_end;
         }
 
@@ -1783,7 +1793,7 @@ mod tests {
         delx.extend_from_slice(&0u16.to_le_bytes());
         delx.push(1); // one delta
         delx.push(0);
-        delx.extend_from_slice(&6u16.to_le_bytes()); // six bytes in DELS
+        delx.extend_from_slice(&4u16.to_le_bytes()); // four bytes in DELS
         push_section(&mut file, b"DELX", &delx);
 
         let mut dels = Vec::new();

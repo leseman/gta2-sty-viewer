@@ -97,6 +97,15 @@ for this file.
 - [x] All 992 tiles of `wil`, `ste` and `bil` validated pixel-for-pixel locally.
 - [x] All city `SPEC` lists and tile-group lookups validated against the reference parser.
 
+### Phase 5 — car and object links (done)
+
+- [x] Parse variable-length `CARI` records and the game's cumulative sprite rule.
+- [x] Parse `OBJI` records and compute map-object sprite ranges.
+- [x] Link global sprites back to car models or object types.
+- [x] Filter the sprite grid by car model or object type.
+- [x] Show collision, rating, remap and door metadata in the sprite inspector.
+- [x] Missing `CARI`/`OBJI` sections are safe; `fstyle.sty` still works.
+
 ## Data policy and `.gitignore`
 
 The following are ignored: `/data/`, `*.sty`, `*.gmp`, `*.scr`, `*.gxt`,

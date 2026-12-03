@@ -123,6 +123,16 @@ impl PaletteData {
         self.phys_palette.get(virtual_palette as usize).copied()
     }
 
+    /// The virtual palette base used by shared car-remap palettes.
+    pub fn car_remap_base(&self) -> u16 {
+        self.bases[2]
+    }
+
+    /// The virtual palette used by a shared car-remap palette number.
+    pub fn car_remap_virtual_palette(&self, remap: u8) -> u16 {
+        self.car_remap_base().wrapping_add(remap as u16)
+    }
+
     /// The virtual palette used by a sprite index.
     pub fn sprite_virtual_palette(&self, index: usize) -> u16 {
         self.sprite_base().wrapping_add(index as u16)
@@ -229,6 +239,46 @@ pub fn glyph_for_char(ch: char) -> Option<usize> {
             .find(|(candidate, _)| *candidate == ch)
             .map(|(_, glyph)| *glyph as usize)
     }
+}
+
+/// One door entry of a `CARI` record: the entry position relative to the car.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StyCarDoor {
+    pub x: i8,
+    pub y: i8,
+}
+
+/// One variable-length record of the `CARI` section.
+///
+/// `sprite` is the sprite number *within the car sprite range*, computed with
+/// the game's running-counter rule. It is not the raw byte stored in the file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StyCarInfo {
+    pub model: u8,
+    pub sprite: u8,
+    pub collision_width: u8,
+    pub collision_height: u8,
+    pub num_remaps: u8,
+    pub passengers: u8,
+    pub wreck: u8,
+    pub rating: u8,
+    pub front_wheel_offset: i8,
+    pub rear_wheel_offset: i8,
+    pub front_window_offset: i8,
+    pub rear_window_offset: i8,
+    pub info_flags: u8,
+    pub info_flags_2: u8,
+    /// Shared car-remap palette numbers, in file order.
+    pub remaps: Vec<u8>,
+    pub doors: Vec<StyCarDoor>,
+}
+
+/// One two-byte record of the `OBJI` section.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StyObjectInfo {
+    pub object_type: u8,
+    /// Number of sprites used by this object type.
+    pub sprites: u8,
 }
 
 /// A parsed STY file.
@@ -371,6 +421,186 @@ impl StyFile {
             *count = u16::from_le_bytes([section.data[offset], section.data[offset + 1]]);
         }
         Some(counts)
+    }
+
+    /// The variable-length car records of the `CARI` section.
+    ///
+    /// A record is 14 fixed bytes, followed by `num_remaps` remap bytes, a
+    /// door-count byte and that many two-byte door records. Truncated trailing
+    /// data is ignored rather than treated as a malformed file.
+    ///
+    /// The raw sprite byte is converted with the game's cumulative rule: a
+    /// non-zero byte starts a new car sprite, while zero reuses the sprite of
+    /// the previous record. The resulting value is local to the car sprite
+    /// range of `SPRB`.
+    pub fn car_infos(&self) -> Vec<StyCarInfo> {
+        let Some(section) = self.section(b"CARI") else {
+            return Vec::new();
+        };
+        let data = &section.data;
+        let mut infos = Vec::new();
+        let mut offset = 0;
+        let mut total_sprite: u8 = 0;
+        let mut last_car_sprite: u8 = 0;
+
+        while offset + 14 <= data.len() {
+            let model = data[offset];
+            let raw_sprite = data[offset + 1];
+            let collision_width = data[offset + 2];
+            let collision_height = data[offset + 3];
+            let num_remaps = data[offset + 4];
+            let passengers = data[offset + 5];
+            let wreck = data[offset + 6];
+            let rating = data[offset + 7];
+            let front_wheel_offset = data[offset + 8] as i8;
+            let rear_wheel_offset = data[offset + 9] as i8;
+            let front_window_offset = data[offset + 10] as i8;
+            let rear_window_offset = data[offset + 11] as i8;
+            let info_flags = data[offset + 12];
+            let info_flags_2 = data[offset + 13];
+            let remaps_offset = offset + 14;
+            let remaps_end = remaps_offset + num_remaps as usize;
+            if remaps_end >= data.len() {
+                break;
+            }
+            let remaps = data[remaps_offset..remaps_end].to_vec();
+            let num_doors = data[remaps_end];
+            let doors_offset = remaps_end + 1;
+            let doors_end = doors_offset + num_doors as usize * 2;
+            if doors_end > data.len() {
+                break;
+            }
+            let doors = data[doors_offset..doors_end]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|door| StyCarDoor {
+                    x: door[0] as i8,
+                    y: door[1] as i8,
+                })
+                .collect();
+
+            if raw_sprite != 0 {
+                total_sprite = total_sprite.wrapping_add(last_car_sprite);
+                last_car_sprite = raw_sprite;
+            }
+
+            infos.push(StyCarInfo {
+                model,
+                sprite: total_sprite,
+                collision_width,
+                collision_height,
+                num_remaps,
+                passengers,
+                wreck,
+                rating,
+                front_wheel_offset,
+                rear_wheel_offset,
+                front_window_offset,
+                rear_window_offset,
+                info_flags,
+                info_flags_2,
+                remaps,
+                doors,
+            });
+            offset = doors_end;
+        }
+
+        infos
+    }
+
+    /// The car model(s) that use a global sprite index.
+    ///
+    /// Several models may share one sprite, so this returns every matching
+    /// model in `CARI` order. It returns no models when the index is not in
+    /// the car sprite range or the file has no `CARI` section.
+    pub fn car_models_for_sprite(&self, index: usize) -> Vec<u8> {
+        let Some(bases) = self.sprite_graphic_bases() else {
+            return Vec::new();
+        };
+        let Some(counts) = self.sprite_graphic_counts() else {
+            return Vec::new();
+        };
+        let base = bases[0] as usize;
+        let Some(local_sprite) = index.checked_sub(base) else {
+            return Vec::new();
+        };
+        if local_sprite >= counts[0] as usize {
+            return Vec::new();
+        }
+
+        self.car_infos()
+            .iter()
+            .filter(|info| info.sprite as usize == local_sprite)
+            .map(|info| info.model)
+            .collect()
+    }
+
+    /// The global sprite index used by a car model.
+    pub fn car_sprite_index(&self, model: u8) -> Option<usize> {
+        let base = self.sprite_graphic_bases()?[0] as usize;
+        let info = self
+            .car_infos()
+            .into_iter()
+            .find(|info| info.model == model)?;
+        Some(base + info.sprite as usize)
+    }
+
+    /// The two-byte map-object records of the `OBJI` section.
+    pub fn object_infos(&self) -> Vec<StyObjectInfo> {
+        self.section(b"OBJI")
+            .map(|section| {
+                section
+                    .data
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|record| StyObjectInfo {
+                        object_type: record[0],
+                        sprites: record[1],
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The global start index and sprite count of a map-object type.
+    ///
+    /// The local map-object sprite number is the sum of the sprite counts of
+    /// all preceding `OBJI` records. The returned start is in global `SPRX`
+    /// indices.
+    pub fn object_sprite_range(&self, object_type: u8) -> Option<(usize, usize)> {
+        let bases = self.sprite_graphic_bases()?;
+        let base = bases[3] as usize;
+        let mut local_start = 0;
+        for info in self.object_infos() {
+            if info.object_type == object_type {
+                return Some((base + local_start, info.sprites as usize));
+            }
+            local_start = local_start.saturating_add(info.sprites as usize);
+        }
+        None
+    }
+
+    /// The map-object type that owns a global sprite index, if any.
+    pub fn object_type_for_sprite(&self, index: usize) -> Option<u8> {
+        let bases = self.sprite_graphic_bases()?;
+        let counts = self.sprite_graphic_counts()?;
+        let base = bases[3] as usize;
+        let local_sprite = index.checked_sub(base)?;
+        if local_sprite >= counts[3] as usize {
+            return None;
+        }
+
+        let mut start = 0;
+        for info in self.object_infos() {
+            let count = info.sprites as usize;
+            if count > 0 && local_sprite >= start && local_sprite < start + count {
+                return Some(info.object_type);
+            }
+            start = start.saturating_add(count);
+        }
+        None
     }
 
     /// Number of entries in the `SPRX` sprite index table.
@@ -778,6 +1008,114 @@ mod tests {
         assert_eq!(table[620], 0);
         assert_eq!(table[991], 10);
         assert_eq!(table[1023], 0);
+    }
+
+    fn car_record(
+        model: u8,
+        raw_sprite: u8,
+        collision_width: u8,
+        collision_height: u8,
+        remaps: &[u8],
+        doors: &[(i8, i8)],
+    ) -> Vec<u8> {
+        let mut record = vec![
+            model,
+            raw_sprite,
+            collision_width,
+            collision_height,
+            remaps.len() as u8,
+            2,    // passengers
+            3,    // wreck
+            20,   // rating
+            1,    // front wheel offset
+            2,    // rear wheel offset
+            3,    // front window offset
+            4,    // rear window offset
+            0x10, // info flags
+            0x20, // secondary info flags
+        ];
+        record.extend_from_slice(remaps);
+        record.push(doors.len() as u8);
+        for (x, y) in doors {
+            record.push(*x as u8);
+            record.push(*y as u8);
+        }
+        record
+    }
+
+    #[test]
+    fn links_cari_models_and_obji_types_to_sprites() {
+        let mut file = Vec::new();
+        file.extend_from_slice(b"GBST");
+        file.extend_from_slice(&700u16.to_le_bytes());
+
+        let mut sprb = Vec::new();
+        for count in [3u16, 0, 0, 4, 0, 1] {
+            sprb.extend_from_slice(&count.to_le_bytes());
+        }
+        push_section(&mut file, b"SPRB", &sprb);
+
+        let mut cari = Vec::new();
+        cari.extend(car_record(10, 1, 24, 48, &[3, 7], &[(1, 2), (-3, 4)]));
+        cari.extend(car_record(11, 1, 24, 48, &[], &[]));
+        cari.extend(car_record(12, 0, 24, 48, &[0], &[(5, 6)]));
+        cari.extend(car_record(20, 2, 28, 52, &[], &[]));
+        push_section(&mut file, b"CARI", &cari);
+
+        let mut obji = Vec::new();
+        for (object_type, sprites) in [(7u8, 2u8), (8, 0), (9, 2)] {
+            obji.push(object_type);
+            obji.push(sprites);
+        }
+        push_section(&mut file, b"OBJI", &obji);
+
+        let sty = StyFile::parse(&file).unwrap();
+        assert_eq!(sty.car_infos().len(), 4);
+        assert_eq!(
+            sty.car_infos()
+                .iter()
+                .map(|info| info.sprite)
+                .collect::<Vec<_>>(),
+            [0, 1, 1, 2]
+        );
+        assert_eq!(sty.car_models_for_sprite(0), [10]);
+        assert_eq!(sty.car_models_for_sprite(1), [11, 12]);
+        assert_eq!(sty.car_models_for_sprite(2), [20]);
+        assert_eq!(sty.car_models_for_sprite(3), Vec::<u8>::new());
+        assert_eq!(sty.car_sprite_index(12), Some(1));
+
+        let first = &sty.car_infos()[0];
+        assert_eq!(first.collision_width, 24);
+        assert_eq!(first.collision_height, 48);
+        assert_eq!(first.remaps, [3, 7]);
+        assert_eq!(
+            first.doors,
+            [StyCarDoor { x: 1, y: 2 }, StyCarDoor { x: -3, y: 4 }]
+        );
+        assert_eq!(first.info_flags, 0x10);
+        assert_eq!(first.info_flags_2, 0x20);
+
+        assert_eq!(sty.object_infos().len(), 3);
+        assert_eq!(sty.object_sprite_range(7), Some((3, 2)));
+        assert_eq!(sty.object_sprite_range(8), Some((5, 0)));
+        assert_eq!(sty.object_sprite_range(9), Some((5, 2)));
+        assert_eq!(sty.object_sprite_range(10), None);
+        assert_eq!(sty.object_type_for_sprite(3), Some(7));
+        assert_eq!(sty.object_type_for_sprite(4), Some(7));
+        assert_eq!(sty.object_type_for_sprite(5), Some(9));
+        assert_eq!(sty.object_type_for_sprite(6), Some(9));
+        assert_eq!(sty.object_type_for_sprite(7), None);
+    }
+
+    #[test]
+    fn fstyle_has_no_car_or_object_links() {
+        let sty = StyFile::parse(&synthetic_sty()).unwrap();
+        assert!(sty.car_infos().is_empty());
+        assert!(sty.car_models_for_sprite(0).is_empty());
+        assert_eq!(sty.car_sprite_index(0), None);
+        assert!(sty.object_infos().is_empty());
+        assert_eq!(sty.object_sprite_range(0), None);
+        assert_eq!(sty.object_type_for_sprite(0), None);
     }
 
     #[test]

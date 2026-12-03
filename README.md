@@ -27,6 +27,8 @@ The viewer can now:
   the correct paged tile decoding, per-tile palettes and a zoomed inspector;
 - filter tiles by their `SPEC` surface group, including ungrouped tiles and
   the labelled water group (group 4), and see the group in the inspector;
+- filter city sprites by `CARI` car model or `OBJI` map-object type, and see
+  model metadata, sprite ranges and shared car-remap palettes in the inspector;
 - browse virtual and physical palettes as 256-colour swatch grids, including
   the virtual-to-physical mapping and the list of used physical palettes;
 - jump from a glyph, sprite or tile directly to its palette;

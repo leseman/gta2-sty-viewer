@@ -13,7 +13,8 @@ use eframe::egui::{
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use sty::{
-    char_for_glyph, PaletteData, StyFile, SPEC_FIRST_GROUP, SPEC_GROUP_COUNT, SPEC_WATER_GROUP,
+    char_for_glyph, PaletteData, StyCarInfo, StyFile, StyObjectInfo, SPEC_FIRST_GROUP,
+    SPEC_GROUP_COUNT, SPEC_WATER_GROUP,
 };
 
 const GLYPH_CELL: f32 = 84.0;
@@ -98,6 +99,10 @@ struct App {
     sprite_zoom: f32,
     show_font_sprites: bool,
     sprite_textures: HashMap<usize, TextureHandle>,
+    car_infos: Vec<StyCarInfo>,
+    object_infos: Vec<StyObjectInfo>,
+    sprite_car_filter: Option<u8>,
+    sprite_object_filter: Option<u8>,
     selected_tile: usize,
     tile_zoom: f32,
     tile_textures: HashMap<usize, TextureHandle>,
@@ -138,6 +143,10 @@ impl App {
             sprite_zoom: 3.0,
             show_font_sprites: false,
             sprite_textures: HashMap::new(),
+            car_infos: Vec::new(),
+            object_infos: Vec::new(),
+            sprite_car_filter: None,
+            sprite_object_filter: None,
             selected_tile: 0,
             tile_zoom: 3.0,
             tile_textures: HashMap::new(),
@@ -184,6 +193,10 @@ impl App {
                 self.sprite_textures.clear();
                 self.tile_textures.clear();
                 self.tile_groups.clear();
+                self.car_infos.clear();
+                self.object_infos.clear();
+                self.sprite_car_filter = None;
+                self.sprite_object_filter = None;
                 self.loaded_path = Some(path);
                 self.error = Some(format!("Could not read {display_path}: {error}"));
                 return;
@@ -199,6 +212,18 @@ impl App {
                 });
                 self.sty = Some(sty);
                 self.palettes = palettes;
+                self.car_infos = self
+                    .sty
+                    .as_ref()
+                    .map(|sty| sty.car_infos())
+                    .unwrap_or_default();
+                self.object_infos = self
+                    .sty
+                    .as_ref()
+                    .map(|sty| sty.object_infos())
+                    .unwrap_or_default();
+                self.sprite_car_filter = None;
+                self.sprite_object_filter = None;
                 remember_last_path(&path);
                 self.loaded_path = Some(path);
                 self.notice = None;
@@ -228,6 +253,10 @@ impl App {
                 self.sprite_textures.clear();
                 self.tile_textures.clear();
                 self.tile_groups.clear();
+                self.car_infos.clear();
+                self.object_infos.clear();
+                self.sprite_car_filter = None;
+                self.sprite_object_filter = None;
                 self.loaded_path = Some(path);
                 self.notice = None;
                 self.error = Some(error);
@@ -965,10 +994,25 @@ impl App {
             self.selected_sprite = total - 1;
         }
 
+        let car_models = self
+            .car_infos
+            .iter()
+            .map(|info| info.model)
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        let object_types = self
+            .object_infos
+            .iter()
+            .map(|info| info.object_type)
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+
         ui.horizontal(|ui| {
             ui.heading("Sprites");
             ui.label(format!(
-                "{font_sprites} non-font  •  {total} shown  •  {} total",
+                "{font_sprites} non-font  •  {} total",
                 self.sty
                     .as_ref()
                     .map(|sty| sty.sprite_index_count())
@@ -982,9 +1026,89 @@ impl App {
         ui.horizontal(|ui| {
             ui.checkbox(&mut self.show_font_sprites, "Include font sprites");
             ui.separator();
-            ui.label("Click a sprite to inspect it. Checkerboard = transparency.");
+
+            let mut car_filter = self.sprite_car_filter;
+            if !car_models.is_empty() {
+                ui.label("Car model");
+                egui::ComboBox::from_id_salt("sprite-car-filter")
+                    .selected_text(match car_filter {
+                        Some(model) => format!("Model {model}"),
+                        None => "All cars".to_string(),
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut car_filter, None, "All cars");
+                        for model in &car_models {
+                            ui.selectable_value(
+                                &mut car_filter,
+                                Some(*model),
+                                format!("Model {model}"),
+                            );
+                        }
+                    });
+            }
+
+            let mut object_filter = self.sprite_object_filter;
+            if !object_types.is_empty() {
+                ui.label("Object type");
+                egui::ComboBox::from_id_salt("sprite-object-filter")
+                    .selected_text(match object_filter {
+                        Some(object_type) => format!("Type {object_type}"),
+                        None => "All objects".to_string(),
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut object_filter, None, "All objects");
+                        for object_type in &object_types {
+                            ui.selectable_value(
+                                &mut object_filter,
+                                Some(*object_type),
+                                format!("Type {object_type}"),
+                            );
+                        }
+                    });
+            }
+
+            if car_filter.is_some() {
+                object_filter = None;
+            }
+            self.sprite_car_filter = car_filter;
+            self.sprite_object_filter = object_filter;
+
+            if self.sprite_car_filter.is_some() || self.sprite_object_filter.is_some() {
+                ui.separator();
+                if ui.button("Clear model filter").clicked() {
+                    self.sprite_car_filter = None;
+                    self.sprite_object_filter = None;
+                }
+            }
         });
+
+        let visible: Vec<usize> = match (self.sprite_car_filter, self.sprite_object_filter) {
+            (Some(model), _) => self
+                .sty
+                .as_ref()
+                .and_then(|sty| sty.car_sprite_index(model))
+                .into_iter()
+                .collect(),
+            (_, Some(object_type)) => self
+                .sty
+                .as_ref()
+                .and_then(|sty| sty.object_sprite_range(object_type))
+                .map(|(start, count)| (start..start + count).collect())
+                .unwrap_or_default(),
+            _ => (0..total).collect(),
+        };
+        if !visible.is_empty() && !visible.contains(&self.selected_sprite) {
+            self.selected_sprite = visible[0];
+        }
+
+        ui.label(format!("{} of {total} sprites shown", visible.len()));
+        ui.label("Click a sprite to inspect it. Checkerboard = transparency.");
         ui.add_space(4.0);
+
+        if visible.is_empty() {
+            ui.label("No sprites match this model filter.");
+            return;
+        }
 
         let columns = ((ui.available_width() / (GLYPH_CELL + 14.0)).floor() as usize).max(1);
 
@@ -993,11 +1117,11 @@ impl App {
                 .num_columns(columns)
                 .spacing([6.0, 6.0])
                 .show(ui, |ui| {
-                    for index in 0..total {
-                        if index > 0 && index % columns == 0 {
+                    for (position, index) in visible.iter().enumerate() {
+                        if position > 0 && position % columns == 0 {
                             ui.end_row();
                         }
-                        self.sprite_cell(ui, index);
+                        self.sprite_cell(ui, *index);
                     }
                 });
         });
@@ -1084,6 +1208,22 @@ impl App {
             let index = self.selected_sprite;
             let entry = sty.sprite_entry(index);
             let category = sprite_category(sty, index);
+            let car_models = sty.car_models_for_sprite(index);
+            let car_details = self
+                .car_infos
+                .iter()
+                .filter(|info| car_models.contains(&info.model))
+                .cloned()
+                .collect::<Vec<_>>();
+            let object_type = sty.object_type_for_sprite(index);
+            let object_info = object_type.and_then(|object_type| {
+                self.object_infos
+                    .iter()
+                    .find(|info| info.object_type == object_type)
+                    .copied()
+            });
+            let object_range =
+                object_type.and_then(|object_type| sty.object_sprite_range(object_type));
             let virtual_palette = self
                 .palettes
                 .as_ref()
@@ -1102,13 +1242,30 @@ impl App {
                 index,
                 entry,
                 category,
+                car_models,
+                car_details,
+                object_type,
+                object_info,
+                object_range,
                 virtual_palette,
                 physical_palette,
                 sprite,
             )
         };
 
-        let (index, entry, category, virtual_palette, physical_palette, sprite) = metadata;
+        let (
+            index,
+            entry,
+            category,
+            car_models,
+            car_details,
+            object_type,
+            object_info,
+            object_range,
+            virtual_palette,
+            physical_palette,
+            sprite,
+        ) = metadata;
 
         ui.label(RichText::new(format!("Sprite {index}")).heading());
         if let Some(category) = category {
@@ -1150,6 +1307,89 @@ impl App {
                     ui.end_row();
                 }
             });
+
+        if !car_models.is_empty() {
+            ui.add_space(6.0);
+            ui.strong("Car links");
+            egui::Grid::new("car-links")
+                .num_columns(2)
+                .striped(true)
+                .spacing([10.0, 4.0])
+                .show(ui, |ui| {
+                    for info in &car_details {
+                        ui.label(format!("Model {}", info.model));
+                        ui.monospace(format!(
+                            "sprite {}  •  collision {} × {}  •  rating {}",
+                            info.sprite, info.collision_width, info.collision_height, info.rating
+                        ));
+                        ui.end_row();
+
+                        ui.label("Remaps");
+                        ui.monospace(if info.remaps.is_empty() {
+                            "none".to_string()
+                        } else {
+                            info.remaps
+                                .iter()
+                                .map(|remap| remap.to_string())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        });
+                        ui.end_row();
+
+                        ui.label("Doors");
+                        ui.monospace(info.doors.len().to_string());
+                        ui.end_row();
+                    }
+                });
+
+            if let Some(palettes) = &self.palettes {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Show remap:");
+                    for info in &car_details {
+                        for remap in &info.remaps {
+                            let virtual_palette = palettes.car_remap_virtual_palette(*remap);
+                            if ui
+                                .small_button(format!("Model {} remap {remap}", info.model))
+                                .clicked()
+                            {
+                                self.palette_mode = PaletteMode::Virtual;
+                                self.selected_virtual_palette = virtual_palette;
+                                self.tab = Tab::Palettes;
+                            }
+                        }
+                    }
+                });
+            }
+        }
+
+        if let Some(object_type) = object_type {
+            ui.add_space(6.0);
+            ui.strong("Object link");
+            egui::Grid::new("object-link")
+                .num_columns(2)
+                .spacing([10.0, 4.0])
+                .show(ui, |ui| {
+                    ui.label("Object type");
+                    ui.monospace(object_type.to_string());
+                    ui.end_row();
+
+                    if let Some(info) = object_info {
+                        ui.label("Sprite count");
+                        ui.monospace(info.sprites.to_string());
+                        ui.end_row();
+                    }
+
+                    if let Some((start, count)) = object_range {
+                        ui.label("Sprite range");
+                        if count == 0 {
+                            ui.monospace("none");
+                        } else {
+                            ui.monospace(format!("{start}–{}", start + count - 1));
+                        }
+                        ui.end_row();
+                    }
+                });
+        }
 
         ui.horizontal(|ui| {
             if ui.button("Save PNG…").clicked() {
@@ -1952,6 +2192,14 @@ impl App {
                 ui.monospace(sty.sprite_index_count().to_string());
                 ui.end_row();
 
+                ui.label("Car models");
+                ui.monospace(self.car_infos.len().to_string());
+                ui.end_row();
+
+                ui.label("Object types");
+                ui.monospace(self.object_infos.len().to_string());
+                ui.end_row();
+
                 ui.label("Tiles");
                 ui.monospace(sty.tile_count().to_string());
                 ui.end_row();
@@ -2552,6 +2800,57 @@ mod ui_tests {
         assert!(app.tile_textures.contains_key(&1));
         assert!(!app.tile_textures.contains_key(&0));
         assert_eq!(tile_group_label(Some(SPEC_WATER_GROUP)), "Group 4 (water)");
+    }
+
+    #[test]
+    fn sprite_model_filters_render_without_panicking() {
+        fn car_record(model: u8, raw_sprite: u8, remaps: &[u8]) -> Vec<u8> {
+            let mut record = vec![
+                model,
+                raw_sprite,
+                24,
+                48,
+                remaps.len() as u8,
+                0,
+                0,
+                20,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+            ];
+            record.extend_from_slice(remaps);
+            record.push(0);
+            record
+        }
+
+        let mut data = synthetic_sty();
+        let mut cari = Vec::new();
+        cari.extend(car_record(10, 1, &[1, 2]));
+        cari.extend(car_record(11, 0, &[]));
+        push_section(&mut data, b"CARI", &cari);
+        push_section(&mut data, b"OBJI", &[7u8, 1u8]);
+        let sty = StyFile::parse(&data).unwrap();
+
+        let mut app = App::new_inner(None, false);
+        app.file_size = data.len();
+        app.palettes = sty.extract_palette_data();
+        app.car_infos = sty.car_infos();
+        app.object_infos = sty.object_infos();
+        app.sty = Some(sty);
+        app.selected_sprite = 0;
+        app.sprite_car_filter = Some(10);
+
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| app.sprites_tab(ctx));
+        assert_eq!(app.selected_sprite, 0);
+
+        app.sprite_car_filter = None;
+        app.sprite_object_filter = Some(7);
+        let _ = ctx.run(egui::RawInput::default(), |ctx| app.sprites_tab(ctx));
+        assert_eq!(app.selected_sprite, 0);
     }
 
     #[test]

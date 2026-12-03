@@ -110,6 +110,9 @@ for this file.
 - [x] Show door positions, including walk-in markers for adjusted X values.
 - [x] Move vehicle properties to a dedicated Vehicles tab.
 - [x] Add vertical scrolling to long inspector panels.
+- [x] Show known turret sprite IDs and overlay turrets in vehicle previews.
+- [x] Toggle collision, wheel/window and door hitbox overlays.
+- [x] Mark walk-in (“bus”) doors with checkboxes.
 - [x] Missing `CARI`/`OBJI` sections are safe; `fstyle.sty` still works.
 
 ### Phase 6 — font metrics (done)

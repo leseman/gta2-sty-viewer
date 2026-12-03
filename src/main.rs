@@ -7,13 +7,13 @@
 mod sty;
 
 use eframe::egui::{
-    self, Color32, ColorImage, Rect, RichText, Sense, Stroke, StrokeKind, TextureHandle,
+    self, Color32, ColorImage, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, TextureHandle,
     TextureOptions, Vec2,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use sty::{
-    car_model_name, car_rating_name, char_for_glyph, spec_material_name, PaletteData,
+    car_model_name, car_rating_name, car_turret, char_for_glyph, spec_material_name, PaletteData,
     SpritePalette, StyCarDoor, StyCarInfo, StyFile, StyObjectInfo, CAR_INFO_FLAGS,
     CAR_INFO_FLAGS_2, SPEC_FIRST_GROUP, SPEC_GROUP_COUNT,
 };
@@ -126,6 +126,8 @@ struct App {
     sprite_object_filter: Option<u8>,
     selected_vehicle: usize,
     vehicle_zoom: f32,
+    vehicle_show_turret: bool,
+    vehicle_show_hitbox: bool,
     selected_tile: usize,
     tile_zoom: f32,
     tile_textures: HashMap<usize, TextureHandle>,
@@ -175,6 +177,8 @@ impl App {
             sprite_object_filter: None,
             selected_vehicle: 0,
             vehicle_zoom: 3.0,
+            vehicle_show_turret: true,
+            vehicle_show_hitbox: false,
             selected_tile: 0,
             tile_zoom: 3.0,
             tile_textures: HashMap::new(),
@@ -1726,6 +1730,26 @@ impl App {
                     ui.end_row();
                 }
 
+                ui.label("Turret sprite");
+                match car_turret(info.model) {
+                    Some(turret) => {
+                        let global = self
+                            .sty
+                            .as_ref()
+                            .and_then(|sty| sty.code_object_sprite_index(turret.object_id));
+                        ui.monospace(match global {
+                            Some(global) => {
+                                format!("code_obj/{}  (global {global})", turret.object_id)
+                            }
+                            None => format!("code_obj/{}", turret.object_id),
+                        });
+                    }
+                    None => {
+                        ui.monospace("none");
+                    }
+                }
+                ui.end_row();
+
                 ui.label("Collision");
                 ui.monospace(format!(
                     "{} × {}",
@@ -1777,6 +1801,24 @@ impl App {
                     ui.end_row();
                 }
             });
+
+        ui.separator();
+        ui.horizontal(|ui| {
+            let turret = car_turret(info.model);
+            ui.add_enabled(
+                turret.is_some(),
+                egui::Checkbox::new(&mut self.vehicle_show_turret, "Show turret"),
+            )
+            .on_hover_text(if turret.is_some() {
+                "Overlay the vehicle's known turret sprite."
+            } else {
+                "This model has no known turret sprite."
+            });
+            ui.checkbox(&mut self.vehicle_show_hitbox, "Show hitbox")
+                .on_hover_text(
+                    "Overlay the collision box, wheel and window boxes, and door positions.",
+                );
+        });
 
         ui.separator();
         ui.horizontal(|ui| {
@@ -1836,9 +1878,23 @@ impl App {
 
         ui.separator();
         ui.label("Doors");
-        ui.monospace(car_doors_label(&info.doors)).on_hover_text(
-            "Positions are relative to the car centre. A walk-in marker means the raw CARI X was outside ±64; the game adjusts it by ±64.",
-        );
+        if info.doors.is_empty() {
+            ui.monospace("none");
+        } else {
+            for (index, door) in info.doors.iter().enumerate() {
+                let mut bus = door.bus();
+                ui.horizontal(|ui| {
+                    ui.monospace(car_door_label(index, door));
+                    ui.add_enabled(
+                        false,
+                        egui::Checkbox::new(&mut bus, RichText::new("bus").monospace()),
+                    )
+                    .on_hover_text(
+                        "Peds enter through this door by walking straight in rather than by using the sit-down/stand-up animation. The raw CARI X is outside ±64; the game adjusts it by ±64.",
+                    );
+                });
+            }
+        }
 
         ui.separator();
         ui.label("Flags");
@@ -1980,6 +2036,21 @@ impl App {
             return;
         };
 
+        let turret_data = self
+            .vehicle_show_turret
+            .then(|| car_turret(info.model))
+            .flatten()
+            .and_then(|turret| {
+                let turret_index = self
+                    .sty
+                    .as_ref()?
+                    .code_object_sprite_index(turret.object_id)?;
+                let turret_entry = self.sty.as_ref()?.sprite_entry(turret_index)?;
+                let texture =
+                    self.ensure_sprite_texture(ui.ctx(), turret_index, SpritePalette::Own)?;
+                Some((turret, turret_entry, texture))
+            });
+
         if let Some(sprite) = self.palettes.as_ref().and_then(|palettes| {
             self.sty.as_ref()?.parse_sprite_with_palette(
                 palettes,
@@ -1993,23 +2064,111 @@ impl App {
                 let max_zoom =
                     ((ui.available_width() - 20.0) / sprite.width.max(1) as f32).max(1.0);
                 let zoom = self.vehicle_zoom.min(max_zoom);
-                let size = Vec2::new(sprite.width as f32 * zoom, sprite.height as f32 * zoom);
+                let base_size = Vec2::new(sprite.width as f32, sprite.height as f32);
+                let mut bounds = Rect::from_min_size(Pos2::ZERO, base_size);
+                let turret_rect = turret_data.as_ref().map(|(turret, turret_entry, _)| {
+                    let turret_size =
+                        Vec2::new(turret_entry.width as f32, turret_entry.height as f32);
+                    let turret_min = Vec2::new(
+                        ((base_size.x - turret_size.x) / 2.0 + turret.x_offset as f32).floor(),
+                        ((base_size.y - turret_size.y) / 2.0 + turret.y_offset as f32).floor(),
+                    );
+                    let rect =
+                        Rect::from_min_size(Pos2::new(turret_min.x, turret_min.y), turret_size);
+                    bounds = bounds.union(rect);
+                    rect
+                });
+
+                let content_size = bounds.size() * zoom;
                 let area = Vec2::new(
-                    ui.available_width().max(size.x + 16.0),
-                    (size.y + 16.0).max(120.0),
+                    ui.available_width().max(content_size.x + 16.0),
+                    (content_size.y + 16.0).max(120.0),
                 );
                 let (rect, _) = ui.allocate_exact_size(area, Sense::hover());
-                let image_rect = Rect::from_center_size(rect.center(), size);
-                paint_checkerboard(ui, image_rect.expand(8.0), 8.0);
-                egui::Image::from_texture((texture.id(), size))
+                let content_rect = Rect::from_center_size(rect.center(), content_size);
+                let to_screen = |point: Pos2| content_rect.min + (point - bounds.min) * zoom;
+
+                paint_checkerboard(ui, content_rect.expand(8.0), 8.0);
+                let image_rect = Rect::from_min_size(to_screen(Pos2::ZERO), base_size * zoom);
+                egui::Image::from_texture((texture.id(), base_size * zoom))
                     .texture_options(TextureOptions::NEAREST)
                     .paint_at(ui, image_rect);
+
+                if let Some((turret, _, turret_texture)) = turret_data.as_ref() {
+                    let turret_rect = turret_rect.expect("turret rect should exist");
+                    let turret_screen =
+                        Rect::from_min_size(to_screen(turret_rect.min), turret_rect.size() * zoom);
+                    egui::Image::from_texture((turret_texture.id(), turret_screen.size()))
+                        .texture_options(TextureOptions::NEAREST)
+                        .rotate(turret.rotation, Vec2::splat(0.5))
+                        .paint_at(ui, turret_screen);
+                }
+
                 ui.painter().rect_stroke(
                     image_rect,
                     0.0,
                     Stroke::new(1.0_f32, Color32::from_gray(110)),
                     StrokeKind::Outside,
                 );
+
+                if self.vehicle_show_hitbox {
+                    let painter = ui.painter();
+                    let centre = base_size / 2.0;
+                    let collision_size =
+                        Vec2::new(info.collision_width as f32, info.collision_height as f32);
+                    let collision_rect = Rect::from_center_size(
+                        to_screen(Pos2::new(centre.x, centre.y)),
+                        collision_size * zoom,
+                    );
+                    painter.rect_stroke(
+                        collision_rect,
+                        0.0,
+                        Stroke::new(zoom.max(1.0), Color32::WHITE),
+                        StrokeKind::Inside,
+                    );
+
+                    let overlay_box = |front: i8, rear: i8, colour: Color32| {
+                        let height = front as f32 - rear as f32;
+                        if height <= 0.0 {
+                            return;
+                        }
+                        let rect = Rect::from_min_size(
+                            to_screen(Pos2::new(
+                                centre.x - collision_size.x / 2.0,
+                                centre.y + rear as f32,
+                            )),
+                            Vec2::new(collision_size.x * zoom, height * zoom),
+                        );
+                        painter.rect_stroke(
+                            rect,
+                            0.0,
+                            Stroke::new(zoom.max(1.0), colour),
+                            StrokeKind::Inside,
+                        );
+                    };
+                    overlay_box(
+                        info.front_wheel_offset,
+                        info.rear_wheel_offset,
+                        Color32::from_rgb(255, 136, 136),
+                    );
+                    overlay_box(
+                        info.front_window_offset,
+                        info.rear_window_offset,
+                        Color32::from_rgb(136, 136, 255),
+                    );
+
+                    for door in &info.doors {
+                        painter.circle_filled(
+                            to_screen(Pos2::new(
+                                centre.x + door.adjusted_x() as f32,
+                                centre.y + door.y as f32,
+                            )),
+                            3.0 * zoom.max(1.0),
+                            Color32::from_rgb(0, 255, 136),
+                        );
+                    }
+                }
+
                 ui.add_space(4.0);
                 ui.label(format!(
                     "{} × {} pixels  •  shown at {zoom:.1}×",
@@ -3043,28 +3202,8 @@ fn car_rating_label(rating: u8) -> String {
 }
 
 fn car_door_label(index: usize, door: &StyCarDoor) -> String {
-    let walk_in = door.x > 64 || door.x < -64;
-    let x = if door.x > 64 {
-        door.x - 64
-    } else if door.x < -64 {
-        door.x + 64
-    } else {
-        door.x
-    };
-    let suffix = if walk_in { " walk-in" } else { "" };
-    format!("#{index}: ({x}, {}){suffix}", door.y)
-}
-
-fn car_doors_label(doors: &[StyCarDoor]) -> String {
-    if doors.is_empty() {
-        return "none".to_string();
-    }
-    doors
-        .iter()
-        .enumerate()
-        .map(|(index, door)| car_door_label(index, door))
-        .collect::<Vec<_>>()
-        .join(", ")
+    let suffix = if door.bus() { " walk-in" } else { "" };
+    format!("#{index}: ({}, {}){suffix}", door.adjusted_x(), door.y)
 }
 
 fn tile_group_label(group: Option<u8>) -> String {

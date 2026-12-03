@@ -340,6 +340,27 @@ pub struct StyCarDoor {
     pub y: i8,
 }
 
+impl StyCarDoor {
+    /// Whether this door uses the special "walk-in"/bus representation.
+    ///
+    /// The style file marks these doors by storing an X outside ±64. The
+    /// game adjusts that X by ±64 before using it.
+    pub fn bus(&self) -> bool {
+        self.x > 64 || self.x < -64
+    }
+
+    /// The X position after the walk-in adjustment.
+    pub fn adjusted_x(&self) -> i8 {
+        if self.x > 64 {
+            self.x - 64
+        } else if self.x < -64 {
+            self.x + 64
+        } else {
+            self.x
+        }
+    }
+}
+
 /// One variable-length record of the `CARI` section.
 ///
 /// `sprite` is the sprite number *within the car sprite range*, computed with
@@ -508,6 +529,52 @@ pub const CAR_INFO_FLAGS_2: [(u8, &str, &str); 2] = [
     (0x01, "collide_over", "can drive over other cars"),
     (0x02, "popup", "has popup headlights"),
 ];
+
+/// Community-known turret sprite for a car model.
+#[derive(Debug, Clone, Copy)]
+pub struct StyCarTurret {
+    pub model: u8,
+    /// Local sprite ID within the code-object sprite range.
+    pub object_id: u16,
+    /// Offset from the centre of the car sprite, in sprite pixels.
+    pub x_offset: i8,
+    pub y_offset: i8,
+    /// Rotation in radians; positive is clockwise in egui.
+    pub rotation: f32,
+}
+
+/// Turret sprites used by the shipped vehicles.
+///
+/// This is community metadata rather than part of `CARI`; it matches the
+/// known turret overlays used by viewers and the game.
+pub const CAR_TURRETS: [StyCarTurret; 3] = [
+    StyCarTurret {
+        model: 17,
+        object_id: 278,
+        x_offset: 0,
+        y_offset: 8,
+        rotation: std::f32::consts::PI,
+    },
+    StyCarTurret {
+        model: 22,
+        object_id: 285,
+        x_offset: 0,
+        y_offset: -17,
+        rotation: 0.0,
+    },
+    StyCarTurret {
+        model: 54,
+        object_id: 546,
+        x_offset: 0,
+        y_offset: 8,
+        rotation: 0.0,
+    },
+];
+
+/// The known turret for a car model, if any.
+pub fn car_turret(model: u8) -> Option<&'static StyCarTurret> {
+    CAR_TURRETS.iter().find(|turret| turret.model == model)
+}
 
 /// One two-byte record of the `OBJI` section.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -780,6 +847,14 @@ impl StyFile {
             .into_iter()
             .find(|info| info.model == model)?;
         Some(base + info.sprite as usize)
+    }
+
+    /// The global sprite index of a code-object sprite.
+    ///
+    /// Turret sprites are referred to by their local code-object IDs, so
+    /// `code_obj/546` is `sprite_graphic_bases()[2] + 546`.
+    pub fn code_object_sprite_index(&self, object_id: u16) -> Option<usize> {
+        Some(self.sprite_graphic_bases()?[2] as usize + object_id as usize)
     }
 
     /// The two-byte map-object records of the `OBJI` section.
@@ -1381,6 +1456,8 @@ mod tests {
             first.doors,
             [StyCarDoor { x: 1, y: 2 }, StyCarDoor { x: -3, y: 4 }]
         );
+        assert!(!first.doors[0].bus());
+        assert_eq!(first.doors[0].adjusted_x(), 1);
         assert_eq!(first.info_flags, 0x10);
         assert_eq!(first.info_flags_2, 0x20);
 
@@ -1394,6 +1471,25 @@ mod tests {
         assert_eq!(sty.object_type_for_sprite(5), Some(9));
         assert_eq!(sty.object_type_for_sprite(6), Some(9));
         assert_eq!(sty.object_type_for_sprite(7), None);
+        assert_eq!(sty.code_object_sprite_index(546), Some(3 + 546));
+        assert_eq!(car_turret(54).map(|turret| turret.object_id), Some(546));
+        assert_eq!(car_turret(17).map(|turret| turret.object_id), Some(278));
+        assert_eq!(car_turret(22).map(|turret| turret.object_id), Some(285));
+        assert!(car_turret(0).is_none());
+    }
+
+    #[test]
+    fn marks_walk_in_bus_doors() {
+        let positive = StyCarDoor { x: 86, y: 38 };
+        let negative = StyCarDoor { x: -86, y: -38 };
+        let ordinary = StyCarDoor { x: 20, y: 12 };
+
+        assert!(positive.bus());
+        assert_eq!(positive.adjusted_x(), 22);
+        assert!(negative.bus());
+        assert_eq!(negative.adjusted_x(), -22);
+        assert!(!ordinary.bus());
+        assert_eq!(ordinary.adjusted_x(), 20);
     }
 
     #[test]

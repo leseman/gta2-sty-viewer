@@ -33,6 +33,8 @@ The viewer can now:
   door positions, sprite ranges and shared remap palettes in the inspector;
 - browse vehicles in a dedicated tab with a scrollable model list, preview and
   a scrollable inspector for all `CARI` properties;
+- overlay vehicle turrets and hitboxes in the preview, and mark walk-in
+  (“bus”) doors;
 - preview a selected sprite with its own palette or a shared car, ped,
   code-object or map-object remap palette, using colour-coded remap buttons;
 - browse virtual and physical palettes as 256-colour swatch grids, including

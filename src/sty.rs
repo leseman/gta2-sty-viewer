@@ -33,8 +33,24 @@ pub const FONT_LINE_HEIGHT_GLYPH: usize = 32;
 pub const SPEC_FIRST_GROUP: u8 = 2;
 /// The number of surface groups stored in `SPEC` (groups 2 through 10).
 pub const SPEC_GROUP_COUNT: usize = 9;
-/// The surface group used for water tiles.
-pub const SPEC_WATER_GROUP: u8 = 4;
+/// Community names for the `SPEC` surface/material groups 2 through 10.
+pub const SPEC_MATERIALS: [&str; SPEC_GROUP_COUNT] = [
+    "GRASS_DIRT",
+    "ROAD_SPECIAL",
+    "WATER",
+    "ELECTRIFIED",
+    "ELECTRIFIED_PLATFORM",
+    "WOOD",
+    "METAL",
+    "METAL_WALL",
+    "GRASS_DIRT_WALL",
+];
+
+/// The community material name of a `SPEC` group, or `None` when ungrouped.
+pub fn spec_material_name(group: u8) -> Option<&'static str> {
+    let index = group.checked_sub(SPEC_FIRST_GROUP)?;
+    SPEC_MATERIALS.get(usize::from(index)).copied()
+}
 
 /// One section of a STY file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1106,7 +1122,7 @@ mod tests {
         for group in SPEC_FIRST_GROUP..=10 {
             let tiles: Vec<u16> = match group {
                 2 => vec![260, 259, 676, 675],
-                SPEC_WATER_GROUP => (608..=619).collect(),
+                4 => (608..=619).collect(),
                 10 => vec![991, 1024], // out-of-range IDs must be ignored in the lookup
                 _ => Vec::new(),
             };
@@ -1126,11 +1142,17 @@ mod tests {
         let table = sty.tile_groups();
         assert_eq!(table.len(), TILE_ID_COUNT);
         assert_eq!(table[260], 2);
-        assert_eq!(table[608], SPEC_WATER_GROUP);
-        assert_eq!(table[619], SPEC_WATER_GROUP);
+        assert_eq!(table[608], 4);
+        assert_eq!(table[619], 4);
         assert_eq!(table[620], 0);
         assert_eq!(table[991], 10);
         assert_eq!(table[1023], 0);
+        assert_eq!(spec_material_name(2), Some("GRASS_DIRT"));
+        assert_eq!(spec_material_name(4), Some("WATER"));
+        assert_eq!(spec_material_name(8), Some("METAL"));
+        assert_eq!(spec_material_name(10), Some("GRASS_DIRT_WALL"));
+        assert_eq!(spec_material_name(0), None);
+        assert_eq!(spec_material_name(11), None);
     }
 
     fn car_record(

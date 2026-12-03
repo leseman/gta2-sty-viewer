@@ -25,8 +25,9 @@ The viewer can now:
   offset, palette and zoomed preview for each sprite;
 - browse the 992 city-style tiles in `wil.sty`, `ste.sty` and `bil.sty`, with
   the correct paged tile decoding, per-tile palettes and a zoomed inspector;
-- filter tiles by their `SPEC` surface group, including ungrouped tiles and
-  the labelled water group (group 4), and see the group in the inspector;
+- filter tiles by their `SPEC` material, including ungrouped tiles and the
+  community material names (`WATER`, `WOOD`, `METAL`, etc.), and see the
+  material in the inspector;
 - filter city sprites by `CARI` car model or `OBJI` map-object type, and see
   model metadata, sprite ranges and shared remap palettes in the inspector;
 - preview a selected sprite with its own palette or a shared car, ped,

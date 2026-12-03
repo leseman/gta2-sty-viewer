@@ -13,8 +13,8 @@ use eframe::egui::{
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use sty::{
-    char_for_glyph, PaletteData, SpritePalette, StyCarInfo, StyFile, StyObjectInfo,
-    SPEC_FIRST_GROUP, SPEC_GROUP_COUNT, SPEC_WATER_GROUP,
+    char_for_glyph, spec_material_name, PaletteData, SpritePalette, StyCarInfo, StyFile,
+    StyObjectInfo, SPEC_FIRST_GROUP, SPEC_GROUP_COUNT,
 };
 
 const GLYPH_CELL: f32 = 84.0;
@@ -1674,7 +1674,7 @@ impl App {
         let mut filter = self.tile_group_filter;
         if has_spec {
             ui.horizontal(|ui| {
-                ui.label("Surface group");
+                ui.label("Material");
                 egui::ComboBox::from_id_salt("tile-group-filter")
                     .selected_text(tile_group_label(filter))
                     .show_ui(ui, |ui| {
@@ -1836,7 +1836,7 @@ impl App {
                 ui.end_row();
 
                 if let Some(group) = surface_group {
-                    ui.label("Surface group");
+                    ui.label("Material");
                     ui.monospace(tile_group_label(Some(group)));
                     ui.end_row();
                 }
@@ -2632,8 +2632,10 @@ fn tile_group_label(group: Option<u8>) -> String {
     match group {
         None => "All tiles".to_string(),
         Some(0) => "Ungrouped".to_string(),
-        Some(SPEC_WATER_GROUP) => "Group 4 (water)".to_string(),
-        Some(group) => format!("Group {group}"),
+        Some(group) => match spec_material_name(group) {
+            Some(material) => format!("{material} ({group})"),
+            None => format!("Group {group}"),
+        },
     }
 }
 
@@ -3047,7 +3049,7 @@ mod ui_tests {
 
         let mut spec = Vec::new();
         for group in SPEC_FIRST_GROUP..=10 {
-            if group == SPEC_WATER_GROUP {
+            if group == 4 {
                 spec.extend_from_slice(&1u16.to_le_bytes());
             }
             spec.extend_from_slice(&0u16.to_le_bytes());
@@ -3061,7 +3063,7 @@ mod ui_tests {
         app.tile_groups = sty.tile_groups();
         app.sty = Some(sty);
         app.selected_tile = 0;
-        app.tile_group_filter = Some(SPEC_WATER_GROUP);
+        app.tile_group_filter = Some(4);
 
         let ctx = egui::Context::default();
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
@@ -3070,7 +3072,7 @@ mod ui_tests {
         assert_eq!(app.selected_tile, 1);
         assert!(app.tile_textures.contains_key(&1));
         assert!(!app.tile_textures.contains_key(&0));
-        assert_eq!(tile_group_label(Some(SPEC_WATER_GROUP)), "Group 4 (water)");
+        assert_eq!(tile_group_label(Some(4)), "WATER (4)");
     }
 
     #[test]

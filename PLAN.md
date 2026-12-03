@@ -107,6 +107,7 @@ for this file.
 - [x] Show collision, rating, remap and door metadata in the sprite inspector.
 - [x] Show community car codenames and traffic-rating names.
 - [x] Show vehicle flags as read-only checkboxes with descriptions.
+- [x] Show door positions, including walk-in markers for adjusted X values.
 - [x] Missing `CARI`/`OBJI` sections are safe; `fstyle.sty` still works.
 
 ### Phase 6 — font metrics (done)

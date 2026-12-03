@@ -14,8 +14,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use sty::{
     car_model_name, car_rating_name, char_for_glyph, spec_material_name, PaletteData,
-    SpritePalette, StyCarInfo, StyFile, StyObjectInfo, CAR_INFO_FLAGS, CAR_INFO_FLAGS_2,
-    SPEC_FIRST_GROUP, SPEC_GROUP_COUNT,
+    SpritePalette, StyCarDoor, StyCarInfo, StyFile, StyObjectInfo, CAR_INFO_FLAGS,
+    CAR_INFO_FLAGS_2, SPEC_FIRST_GROUP, SPEC_GROUP_COUNT,
 };
 
 const GLYPH_CELL: f32 = 84.0;
@@ -1453,7 +1453,9 @@ impl App {
                         ui.end_row();
 
                         ui.label("Doors");
-                        ui.monospace(info.doors.len().to_string());
+                        ui.monospace(car_doors_label(&info.doors)).on_hover_text(
+                            "Positions are relative to the car centre. A walk-in marker means the raw CARI X was outside ±64; the game adjusts it by ±64.",
+                        );
                         ui.end_row();
 
                         ui.label("Flags");
@@ -2680,6 +2682,31 @@ fn car_rating_label(rating: u8) -> String {
         Some(name) => format!("{name} ({rating})"),
         None => format!("Rating {rating}"),
     }
+}
+
+fn car_door_label(index: usize, door: &StyCarDoor) -> String {
+    let walk_in = door.x > 64 || door.x < -64;
+    let x = if door.x > 64 {
+        door.x - 64
+    } else if door.x < -64 {
+        door.x + 64
+    } else {
+        door.x
+    };
+    let suffix = if walk_in { " walk-in" } else { "" };
+    format!("#{index}: ({x}, {}){suffix}", door.y)
+}
+
+fn car_doors_label(doors: &[StyCarDoor]) -> String {
+    if doors.is_empty() {
+        return "none".to_string();
+    }
+    doors
+        .iter()
+        .enumerate()
+        .map(|(index, door)| car_door_label(index, door))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn tile_group_label(group: Option<u8>) -> String {

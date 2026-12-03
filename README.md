@@ -29,7 +29,8 @@ The viewer can now:
   community material names (`WATER`, `WOOD`, `METAL`, etc.), and see the
   material in the inspector;
 - filter city sprites by `CARI` car model or `OBJI` map-object type, and see
-  model metadata, sprite ranges and shared remap palettes in the inspector;
+  community car codenames, traffic ratings, model metadata, sprite ranges and
+  shared remap palettes in the inspector;
 - preview a selected sprite with its own palette or a shared car, ped,
   code-object or map-object remap palette, using colour-coded remap buttons;
 - browse virtual and physical palettes as 256-colour swatch grids, including

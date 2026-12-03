@@ -105,6 +105,7 @@ for this file.
 - [x] Link global sprites back to car models or object types.
 - [x] Filter the sprite grid by car model or object type.
 - [x] Show collision, rating, remap and door metadata in the sprite inspector.
+- [x] Show community car codenames and traffic-rating names.
 - [x] Missing `CARI`/`OBJI` sections are safe; `fstyle.sty` still works.
 
 ### Phase 6 — font metrics (done)

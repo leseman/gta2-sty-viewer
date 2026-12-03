@@ -13,8 +13,8 @@ use eframe::egui::{
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use sty::{
-    char_for_glyph, spec_material_name, PaletteData, SpritePalette, StyCarInfo, StyFile,
-    StyObjectInfo, SPEC_FIRST_GROUP, SPEC_GROUP_COUNT,
+    car_model_name, car_rating_name, char_for_glyph, spec_material_name, PaletteData,
+    SpritePalette, StyCarInfo, StyFile, StyObjectInfo, SPEC_FIRST_GROUP, SPEC_GROUP_COUNT,
 };
 
 const GLYPH_CELL: f32 = 84.0;
@@ -1056,7 +1056,7 @@ impl App {
                 ui.label("Car model");
                 egui::ComboBox::from_id_salt("sprite-car-filter")
                     .selected_text(match car_filter {
-                        Some(model) => format!("Model {model}"),
+                        Some(model) => car_model_label(model),
                         None => "All cars".to_string(),
                     })
                     .show_ui(ui, |ui| {
@@ -1065,7 +1065,7 @@ impl App {
                             ui.selectable_value(
                                 &mut car_filter,
                                 Some(*model),
-                                format!("Model {model}"),
+                                car_model_label(*model),
                             );
                         }
                     });
@@ -1420,11 +1420,23 @@ impl App {
                 .spacing([10.0, 4.0])
                 .show(ui, |ui| {
                     for info in &car_details {
-                        ui.label(format!("Model {}", info.model));
+                        ui.label("Codename");
+                        ui.monospace(car_model_label(info.model));
+                        ui.end_row();
+
+                        ui.label("Sprite");
+                        ui.monospace(info.sprite.to_string());
+                        ui.end_row();
+
+                        ui.label("Collision");
                         ui.monospace(format!(
-                            "sprite {}  •  collision {} × {}  •  rating {}",
-                            info.sprite, info.collision_width, info.collision_height, info.rating
+                            "{} × {}",
+                            info.collision_width, info.collision_height
                         ));
+                        ui.end_row();
+
+                        ui.label("Rating");
+                        ui.monospace(car_rating_label(info.rating));
                         ui.end_row();
 
                         ui.label("Remaps");
@@ -2625,6 +2637,20 @@ fn text_colour_for(background: Color32) -> Color32 {
         Color32::BLACK
     } else {
         Color32::WHITE
+    }
+}
+
+fn car_model_label(model: u8) -> String {
+    match car_model_name(model) {
+        Some(codename) => format!("{codename} ({model})"),
+        None => format!("Model {model}"),
+    }
+}
+
+fn car_rating_label(rating: u8) -> String {
+    match car_rating_name(rating) {
+        Some(name) => format!("{name} ({rating})"),
+        None => format!("Rating {rating}"),
     }
 }
 

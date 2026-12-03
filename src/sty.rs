@@ -365,6 +365,124 @@ pub struct StyCarInfo {
     pub doors: Vec<StyCarDoor>,
 }
 
+/// Community codenames for car model IDs.
+///
+/// Empty entries are model IDs that have no known codename.
+pub const CAR_MODEL_NAMES: [&str; 87] = [
+    "ALFA",
+    "ALLARD",
+    "AMDB4",
+    "APC",
+    "BANKVAN",
+    "BMW",
+    "BOXCAR",
+    "BOXTRUCK",
+    "BUG",
+    "",
+    "BUICK",
+    "BUS",
+    "COPCAR",
+    "DART",
+    "EDSEL",
+    "",
+    "FIAT",
+    "FIRETRUK",
+    "GRAHAM",
+    "GT24640",
+    "",
+    "GTRUCK",
+    "GUNJEEP",
+    "HOTDOG",
+    "HOTDOG_D1",
+    "HOTDOG_D2",
+    "HOTDOG_D3",
+    "ICECREAM",
+    "ISETLIMO",
+    "ISETTA",
+    "JEEP",
+    "JEFFREY",
+    "LIMO",
+    "LIMO2",
+    "MEDICAR",
+    "MERC",
+    "MESSER",
+    "MIURA",
+    "MONSTER",
+    "MORGAN",
+    "MORRIS",
+    "PICKUP",
+    "RTYPE",
+    "",
+    "SPIDER",
+    "SPRITE",
+    "STINGRAY",
+    "STRATOS",
+    "STRATOSB",
+    "STRIPETB",
+    "STYPE",
+    "STYPECAB",
+    "SWATVAN",
+    "T2000GT",
+    "TANK",
+    "TANKER",
+    "TAXI",
+    "TBIRD",
+    "TOWTRUCK",
+    "TRAIN",
+    "TRAINCAB",
+    "TRAINFB",
+    "TRANCEAM",
+    "TRUKCAB1",
+    "TRUKCAB2",
+    "TRUKCONT",
+    "TRUKTRNS",
+    "TVVAN",
+    "VAN",
+    "VESPA",
+    "VTYPE",
+    "WBTWIN",
+    "WRECK0",
+    "WRECK1",
+    "WRECK2",
+    "WRECK3",
+    "WRECK4",
+    "WRECK5",
+    "WRECK6",
+    "WRECK7",
+    "WRECK8",
+    "WRECK9",
+    "XK120",
+    "ZCX5",
+    "EDSELFBI",
+    "HOTDOG_D4",
+    "KRSNABUS",
+];
+
+/// The community codename of a car model, if one is known.
+pub fn car_model_name(model: u8) -> Option<&'static str> {
+    CAR_MODEL_NAMES
+        .get(usize::from(model))
+        .filter(|name| !name.is_empty())
+        .copied()
+}
+
+/// The traffic-rating name of a `CARI` rating byte.
+pub fn car_rating_name(rating: u8) -> Option<&'static str> {
+    match rating {
+        1 => Some("bad"),
+        2 => Some("bad ×2"),
+        3 => Some("bad ×3"),
+        11 => Some("average"),
+        12 => Some("average ×2"),
+        13 => Some("average ×3"),
+        21 => Some("good"),
+        22 => Some("good ×2"),
+        23 => Some("good ×3"),
+        99 => Some("doesn't appear"),
+        _ => None,
+    }
+}
+
 /// One two-byte record of the `OBJI` section.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StyObjectInfo {
@@ -1331,6 +1449,22 @@ mod tests {
         assert_eq!(sty.font_line_height(0), Some(22.0));
         assert_eq!(sty.font_space_advance(1), None);
         assert_eq!(sty.font_line_height(1), None);
+    }
+
+    #[test]
+    fn maps_car_models_and_ratings_to_names() {
+        assert_eq!(car_model_name(4), Some("BANKVAN"));
+        assert_eq!(car_model_name(84), Some("EDSELFBI"));
+        assert_eq!(car_model_name(86), Some("KRSNABUS"));
+        assert_eq!(car_model_name(9), None);
+        assert_eq!(car_model_name(87), None);
+
+        assert_eq!(car_rating_name(1), Some("bad"));
+        assert_eq!(car_rating_name(11), Some("average"));
+        assert_eq!(car_rating_name(21), Some("good"));
+        assert_eq!(car_rating_name(23), Some("good ×3"));
+        assert_eq!(car_rating_name(99), Some("doesn't appear"));
+        assert_eq!(car_rating_name(0), None);
     }
 
     #[test]

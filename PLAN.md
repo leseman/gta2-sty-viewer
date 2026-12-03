@@ -115,6 +115,15 @@ for this file.
 - [x] Draw pieces on a shared text baseline.
 - [x] Missing metric glyphs fall back safely to manual spacing.
 
+### Phase 7 — palette categories and remaps (done)
+
+- [x] Decode sprites with their own or a shared remap palette.
+- [x] Support car, ped, code-object and map-object remap categories.
+- [x] Select car remaps from `CARI` metadata and preview the result.
+- [x] Select available ped/code-object/map-object remaps by category count.
+- [x] Colour remap buttons from the selected remap palette.
+- [x] Show palette category and local number in sprite/palette inspectors.
+
 ## Data policy and `.gitignore`
 
 The following are ignored: `/data/`, `*.sty`, `*.gmp`, `*.scr`, `*.gxt`,

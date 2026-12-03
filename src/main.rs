@@ -13,8 +13,8 @@ use eframe::egui::{
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use sty::{
-    char_for_glyph, PaletteData, StyCarInfo, StyFile, StyObjectInfo, SPEC_FIRST_GROUP,
-    SPEC_GROUP_COUNT, SPEC_WATER_GROUP,
+    char_for_glyph, PaletteData, SpritePalette, StyCarInfo, StyFile, StyObjectInfo,
+    SPEC_FIRST_GROUP, SPEC_GROUP_COUNT, SPEC_WATER_GROUP,
 };
 
 const GLYPH_CELL: f32 = 84.0;
@@ -106,7 +106,8 @@ struct App {
     selected_sprite: usize,
     sprite_zoom: f32,
     show_font_sprites: bool,
-    sprite_textures: HashMap<usize, TextureHandle>,
+    sprite_textures: HashMap<(usize, SpritePalette), TextureHandle>,
+    sprite_palette: SpritePalette,
     car_infos: Vec<StyCarInfo>,
     object_infos: Vec<StyObjectInfo>,
     sprite_car_filter: Option<u8>,
@@ -153,6 +154,7 @@ impl App {
             sprite_zoom: 3.0,
             show_font_sprites: false,
             sprite_textures: HashMap::new(),
+            sprite_palette: SpritePalette::Own,
             car_infos: Vec::new(),
             object_infos: Vec::new(),
             sprite_car_filter: None,
@@ -209,6 +211,7 @@ impl App {
                 self.object_infos.clear();
                 self.sprite_car_filter = None;
                 self.sprite_object_filter = None;
+                self.sprite_palette = SpritePalette::Own;
                 self.loaded_path = Some(path);
                 self.error = Some(format!("Could not read {display_path}: {error}"));
                 return;
@@ -236,6 +239,7 @@ impl App {
                     .unwrap_or_default();
                 self.sprite_car_filter = None;
                 self.sprite_object_filter = None;
+                self.sprite_palette = SpritePalette::Own;
                 remember_last_path(&path);
                 self.loaded_path = Some(path);
                 self.notice = None;
@@ -269,6 +273,7 @@ impl App {
                 self.object_infos.clear();
                 self.sprite_car_filter = None;
                 self.sprite_object_filter = None;
+                self.sprite_palette = SpritePalette::Own;
                 self.loaded_path = Some(path);
                 self.notice = None;
                 self.error = Some(error);
@@ -478,15 +483,18 @@ impl App {
         &mut self,
         ctx: &egui::Context,
         index: usize,
+        palette: SpritePalette,
     ) -> Option<TextureHandle> {
-        if let Some(texture) = self.sprite_textures.get(&index) {
+        let key = (index, palette);
+        if let Some(texture) = self.sprite_textures.get(&key) {
             return Some(texture.clone());
         }
 
-        let sprite = self
-            .sty
-            .as_ref()?
-            .parse_sprite(self.palettes.as_ref()?, index)?;
+        let sprite = self.sty.as_ref()?.parse_sprite_with_palette(
+            self.palettes.as_ref()?,
+            index,
+            palette,
+        )?;
         if !sprite.has_visible_pixels() {
             return None;
         }
@@ -494,8 +502,12 @@ impl App {
             [sprite.width as usize, sprite.height as usize],
             &sprite.pixels,
         );
-        let texture = ctx.load_texture(format!("sprite-{index}"), image, TextureOptions::NEAREST);
-        self.sprite_textures.insert(index, texture.clone());
+        let texture = ctx.load_texture(
+            format!("sprite-{index}-{palette:?}"),
+            image,
+            TextureOptions::NEAREST,
+        );
+        self.sprite_textures.insert(key, texture.clone());
         Some(texture)
     }
 
@@ -1148,7 +1160,15 @@ impl App {
 
             match entry {
                 Some(entry) if !entry.is_empty() => {
-                    if let Some(texture) = self.ensure_sprite_texture(ui.ctx(), index) {
+                    if let Some(texture) = self.ensure_sprite_texture(
+                        ui.ctx(),
+                        index,
+                        if index == self.selected_sprite {
+                            self.sprite_palette
+                        } else {
+                            SpritePalette::Own
+                        },
+                    ) {
                         let scale = fit_scale(
                             entry.width as f32,
                             entry.height as f32,
@@ -1236,19 +1256,76 @@ impl App {
             });
             let object_range =
                 object_type.and_then(|object_type| sty.object_sprite_range(object_type));
-            let virtual_palette = self
-                .palettes
-                .as_ref()
-                .map(|palettes| palettes.sprite_virtual_palette(index));
+            let available_remaps = if !car_models.is_empty() {
+                car_details
+                    .iter()
+                    .flat_map(|info| info.remaps.iter().copied())
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .into_iter()
+                    .collect::<Vec<_>>()
+            } else {
+                let category_count = match category {
+                    Some("Ped") => self.palettes.as_ref().map(|p| p.counts[3]),
+                    Some("Code object") => self.palettes.as_ref().map(|p| p.counts[4]),
+                    Some("Map object") => self.palettes.as_ref().map(|p| p.counts[5]),
+                    _ => None,
+                };
+                (0..category_count.unwrap_or(0))
+                    .map(|remap| remap as u8)
+                    .collect()
+            };
+            let sprite_palette = match self.sprite_palette {
+                SpritePalette::CarRemap(remap)
+                    if !car_models.is_empty() && available_remaps.contains(&remap) =>
+                {
+                    self.sprite_palette
+                }
+                SpritePalette::PedRemap(remap)
+                    if category == Some("Ped") && (remap as usize) < available_remaps.len() =>
+                {
+                    self.sprite_palette
+                }
+                SpritePalette::CodeObjectRemap(remap)
+                    if category == Some("Code object")
+                        && (remap as usize) < available_remaps.len() =>
+                {
+                    self.sprite_palette
+                }
+                SpritePalette::MapObjectRemap(remap)
+                    if category == Some("Map object")
+                        && (remap as usize) < available_remaps.len() =>
+                {
+                    self.sprite_palette
+                }
+                SpritePalette::Own => self.sprite_palette,
+                _ => SpritePalette::Own,
+            };
+            let virtual_palette = self.palettes.as_ref().map(|palettes| match sprite_palette {
+                SpritePalette::Own => palettes.sprite_virtual_palette(index),
+                SpritePalette::CarRemap(remap) => palettes.car_remap_virtual_palette(remap),
+                SpritePalette::PedRemap(remap) => palettes.ped_remap_virtual_palette(remap),
+                SpritePalette::CodeObjectRemap(remap) => {
+                    palettes.code_object_remap_virtual_palette(remap)
+                }
+                SpritePalette::MapObjectRemap(remap) => {
+                    palettes.map_object_remap_virtual_palette(remap)
+                }
+            });
+            let palette_category = virtual_palette
+                .and_then(|virtual_palette| {
+                    self.palettes
+                        .as_ref()
+                        .map(|palettes| palettes.palette_category(virtual_palette))
+                })
+                .unwrap_or(None);
             let physical_palette = virtual_palette.and_then(|virtual_palette| {
                 self.palettes
                     .as_ref()
                     .and_then(|palettes| palettes.physical_palette(virtual_palette))
             });
-            let sprite = self
-                .palettes
-                .as_ref()
-                .and_then(|palettes| sty.parse_sprite(palettes, index));
+            let sprite = self.palettes.as_ref().and_then(|palettes| {
+                sty.parse_sprite_with_palette(palettes, index, sprite_palette)
+            });
 
             (
                 index,
@@ -1256,10 +1333,13 @@ impl App {
                 category,
                 car_models,
                 car_details,
+                available_remaps.into_iter().collect::<Vec<_>>(),
                 object_type,
                 object_info,
                 object_range,
+                sprite_palette,
                 virtual_palette,
+                palette_category,
                 physical_palette,
                 sprite,
             )
@@ -1271,13 +1351,18 @@ impl App {
             category,
             car_models,
             car_details,
+            available_remaps,
             object_type,
             object_info,
             object_range,
+            sprite_palette,
             virtual_palette,
+            palette_category,
             physical_palette,
             sprite,
         ) = metadata;
+
+        self.sprite_palette = sprite_palette;
 
         ui.label(RichText::new(format!("Sprite {index}")).heading());
         if let Some(category) = category {
@@ -1310,6 +1395,12 @@ impl App {
                 if let Some(virtual_palette) = virtual_palette {
                     ui.label("Virtual palette");
                     ui.monospace(virtual_palette.to_string());
+                    ui.end_row();
+                }
+
+                if let Some((category, local_palette)) = palette_category {
+                    ui.label("Palette category");
+                    ui.monospace(format!("{category} {local_palette}"));
                     ui.end_row();
                 }
 
@@ -1355,22 +1446,104 @@ impl App {
                 });
 
             if let Some(palettes) = &self.palettes {
+                let own_virtual_palette = palettes.sprite_virtual_palette(index);
                 ui.horizontal_wrapped(|ui| {
                     ui.label("Show remap:");
-                    for info in &car_details {
-                        for remap in &info.remaps {
-                            let virtual_palette = palettes.car_remap_virtual_palette(*remap);
-                            if ui
-                                .small_button(format!("Model {} remap {remap}", info.model))
-                                .clicked()
-                            {
-                                self.palette_mode = PaletteMode::Virtual;
-                                self.selected_virtual_palette = virtual_palette;
-                                self.tab = Tab::Palettes;
-                            }
+                    let own_colour = palette_preview_colour(palettes, own_virtual_palette);
+                    let own_selected = sprite_palette == SpritePalette::Own;
+                    let own_button = egui::Button::new(
+                        RichText::new("Original").color(text_colour_for(own_colour)),
+                    )
+                    .small()
+                    .fill(own_colour)
+                    .stroke(if own_selected {
+                        Stroke::new(2.0_f32, Color32::LIGHT_BLUE)
+                    } else {
+                        Stroke::NONE
+                    });
+                    if ui.add(own_button).clicked() {
+                        self.sprite_palette = SpritePalette::Own;
+                    }
+
+                    for remap in available_remaps {
+                        let virtual_palette = palettes.car_remap_virtual_palette(remap);
+                        let colour = palette_preview_colour(palettes, virtual_palette);
+                        let selected = sprite_palette == SpritePalette::CarRemap(remap);
+                        let button = egui::Button::new(
+                            RichText::new(format!("Remap {remap}")).color(text_colour_for(colour)),
+                        )
+                        .small()
+                        .fill(colour)
+                        .stroke(if selected {
+                            Stroke::new(2.0_f32, Color32::LIGHT_BLUE)
+                        } else {
+                            Stroke::NONE
+                        });
+                        if ui.add(button).clicked() {
+                            self.sprite_palette = SpritePalette::CarRemap(remap);
                         }
                     }
                 });
+            }
+        }
+
+        let shared_remap_category = match category {
+            Some("Ped") => Some((3, "Ped")),
+            Some("Code object") => Some((4, "Code object")),
+            Some("Map object") => Some((5, "Map object")),
+            _ => None,
+        };
+        if let Some((count_index, label)) = shared_remap_category {
+            if let Some(palettes) = &self.palettes {
+                let count = palettes.counts[count_index];
+                if count > 0 {
+                    let base = palettes.bases[count_index];
+                    ui.add_space(6.0);
+                    ui.strong(format!("{label} remaps"));
+                    ui.horizontal_wrapped(|ui| {
+                        let own_virtual_palette = palettes.sprite_virtual_palette(index);
+                        let own_colour = palette_preview_colour(palettes, own_virtual_palette);
+                        let own_selected = sprite_palette == SpritePalette::Own;
+                        let own_button = egui::Button::new(
+                            RichText::new("Original").color(text_colour_for(own_colour)),
+                        )
+                        .small()
+                        .fill(own_colour)
+                        .stroke(if own_selected {
+                            Stroke::new(2.0_f32, Color32::LIGHT_BLUE)
+                        } else {
+                            Stroke::NONE
+                        });
+                        if ui.add(own_button).clicked() {
+                            self.sprite_palette = SpritePalette::Own;
+                        }
+
+                        for remap in 0..count {
+                            let virtual_palette = base.wrapping_add(remap);
+                            let colour = palette_preview_colour(palettes, virtual_palette);
+                            let palette = match count_index {
+                                3 => SpritePalette::PedRemap(remap as u8),
+                                4 => SpritePalette::CodeObjectRemap(remap as u8),
+                                _ => SpritePalette::MapObjectRemap(remap as u8),
+                            };
+                            let selected = sprite_palette == palette;
+                            let button = egui::Button::new(
+                                RichText::new(format!("Remap {remap}"))
+                                    .color(text_colour_for(colour)),
+                            )
+                            .small()
+                            .fill(colour)
+                            .stroke(if selected {
+                                Stroke::new(2.0_f32, Color32::LIGHT_BLUE)
+                            } else {
+                                Stroke::NONE
+                            });
+                            if ui.add(button).clicked() {
+                                self.sprite_palette = palette;
+                            }
+                        }
+                    });
+                }
             }
         }
 
@@ -1424,7 +1597,8 @@ impl App {
         ui.add_space(4.0);
 
         if let Some(sprite) = sprite.filter(|sprite| sprite.has_visible_pixels()) {
-            if let Some(texture) = self.ensure_sprite_texture(ui.ctx(), index) {
+            if let Some(texture) = self.ensure_sprite_texture(ui.ctx(), index, self.sprite_palette)
+            {
                 let max_zoom =
                     ((ui.available_width() - 20.0) / sprite.width.max(1) as f32).max(1.0);
                 let zoom = self.sprite_zoom.min(max_zoom);
@@ -1785,6 +1959,11 @@ impl App {
                         ui.label(format!("→ physical {physical}"));
                     } else {
                         ui.label("→ unmapped");
+                    }
+                    if let Some((category, local_palette)) =
+                        palettes.palette_category(virtual_selected)
+                    {
+                        ui.label(format!("• {category} {local_palette}"));
                     }
                 }
                 PaletteMode::Physical => {
@@ -2417,6 +2596,38 @@ fn tile_source_offset(index: usize) -> usize {
     page * 65536 + (in_page / 4) * 64 * 256 + (in_page % 4) * 64
 }
 
+fn palette_preview_colour(palettes: &PaletteData, virtual_palette: u16) -> Color32 {
+    let colours = palettes.rgb_palette(virtual_palette);
+    let (red, green, blue, count) = colours
+        .iter()
+        .skip(1) // palette index 0 is transparent
+        .fold((0_u32, 0_u32, 0_u32, 0_u32), |mut total, colour| {
+            total.0 += u32::from(colour[0]);
+            total.1 += u32::from(colour[1]);
+            total.2 += u32::from(colour[2]);
+            total.3 += 1;
+            total
+        });
+    if count == 0 {
+        return Color32::GRAY;
+    }
+    Color32::from_rgb(
+        (red / count) as u8,
+        (green / count) as u8,
+        (blue / count) as u8,
+    )
+}
+
+fn text_colour_for(background: Color32) -> Color32 {
+    let brightness =
+        u16::from(background.r()) + u16::from(background.g()) + u16::from(background.b());
+    if brightness > 380 {
+        Color32::BLACK
+    } else {
+        Color32::WHITE
+    }
+}
+
 fn tile_group_label(group: Option<u8>) -> String {
     match group {
         None => "All tiles".to_string(),
@@ -2904,8 +3115,10 @@ mod ui_tests {
         app.sprite_car_filter = Some(10);
 
         let ctx = egui::Context::default();
+        app.sprite_palette = SpritePalette::CarRemap(99);
         let _ = ctx.run(egui::RawInput::default(), |ctx| app.sprites_tab(ctx));
         assert_eq!(app.selected_sprite, 0);
+        assert_eq!(app.sprite_palette, SpritePalette::Own);
 
         app.sprite_car_filter = None;
         app.sprite_object_filter = Some(7);

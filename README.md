@@ -28,9 +28,12 @@ The viewer can now:
 - filter tiles by their `SPEC` surface group, including ungrouped tiles and
   the labelled water group (group 4), and see the group in the inspector;
 - filter city sprites by `CARI` car model or `OBJI` map-object type, and see
-  model metadata, sprite ranges and shared car-remap palettes in the inspector;
+  model metadata, sprite ranges and shared remap palettes in the inspector;
+- preview a selected sprite with its own palette or a shared car, ped,
+  code-object or map-object remap palette, using colour-coded remap buttons;
 - browse virtual and physical palettes as 256-colour swatch grids, including
-  the virtual-to-physical mapping and the list of used physical palettes;
+  the virtual-to-physical mapping, palette category and the list of used
+  physical palettes;
 - jump from a glyph, sprite or tile directly to its palette;
 - preview text with the original bitmap fonts, with font, scale, upper-case,
   space-advance and checkerboard controls; by default it derives the space

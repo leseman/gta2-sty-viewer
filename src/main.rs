@@ -47,6 +47,7 @@ fn main() -> eframe::Result {
 enum Tab {
     Fonts,
     Sprites,
+    Vehicles,
     Tiles,
     Palettes,
     Text,
@@ -89,6 +90,16 @@ struct TextLayoutOptions {
     fallback_size: f32,
 }
 
+struct VehicleMetadata {
+    info: StyCarInfo,
+    sprite_index: Option<usize>,
+    available_remaps: Vec<u8>,
+    sprite_palette: SpritePalette,
+    virtual_palette: Option<u16>,
+    palette_category: Option<(&'static str, u16)>,
+    physical_palette: Option<u16>,
+}
+
 struct App {
     path_field: String,
     loaded_path: Option<PathBuf>,
@@ -113,6 +124,8 @@ struct App {
     object_infos: Vec<StyObjectInfo>,
     sprite_car_filter: Option<u8>,
     sprite_object_filter: Option<u8>,
+    selected_vehicle: usize,
+    vehicle_zoom: f32,
     selected_tile: usize,
     tile_zoom: f32,
     tile_textures: HashMap<usize, TextureHandle>,
@@ -160,6 +173,8 @@ impl App {
             object_infos: Vec::new(),
             sprite_car_filter: None,
             sprite_object_filter: None,
+            selected_vehicle: 0,
+            vehicle_zoom: 3.0,
             selected_tile: 0,
             tile_zoom: 3.0,
             tile_textures: HashMap::new(),
@@ -213,6 +228,7 @@ impl App {
                 self.sprite_car_filter = None;
                 self.sprite_object_filter = None;
                 self.sprite_palette = SpritePalette::Own;
+                self.selected_vehicle = 0;
                 self.loaded_path = Some(path);
                 self.error = Some(format!("Could not read {display_path}: {error}"));
                 return;
@@ -241,6 +257,7 @@ impl App {
                 self.sprite_car_filter = None;
                 self.sprite_object_filter = None;
                 self.sprite_palette = SpritePalette::Own;
+                self.selected_vehicle = 0;
                 remember_last_path(&path);
                 self.loaded_path = Some(path);
                 self.notice = None;
@@ -275,6 +292,7 @@ impl App {
                 self.sprite_car_filter = None;
                 self.sprite_object_filter = None;
                 self.sprite_palette = SpritePalette::Own;
+                self.selected_vehicle = 0;
                 self.loaded_path = Some(path);
                 self.notice = None;
                 self.error = Some(error);
@@ -594,6 +612,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.tab, Tab::Fonts, "Fonts");
                 ui.selectable_value(&mut self.tab, Tab::Sprites, "Sprites");
+                ui.selectable_value(&mut self.tab, Tab::Vehicles, "Vehicles");
                 ui.selectable_value(&mut self.tab, Tab::Tiles, "Tiles");
                 ui.selectable_value(&mut self.tab, Tab::Palettes, "Palettes");
                 ui.selectable_value(&mut self.tab, Tab::Text, "Text");
@@ -826,6 +845,10 @@ impl App {
     }
 
     fn glyph_inspector(&mut self, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical().show(ui, |ui| self.glyph_inspector_inner(ui));
+    }
+
+    fn glyph_inspector_inner(&mut self, ui: &mut egui::Ui) {
         ui.heading("Glyph inspector");
         ui.add_space(4.0);
 
@@ -1230,6 +1253,10 @@ impl App {
     }
 
     fn sprite_inspector(&mut self, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical().show(ui, |ui| self.sprite_inspector_inner(ui));
+    }
+
+    fn sprite_inspector_inner(&mut self, ui: &mut egui::Ui) {
         ui.heading("Sprite inspector");
         ui.add_space(4.0);
 
@@ -1351,8 +1378,8 @@ impl App {
             entry,
             category,
             car_models,
-            car_details,
-            available_remaps,
+            _car_details,
+            _available_remaps,
             object_type,
             object_info,
             object_range,
@@ -1414,118 +1441,41 @@ impl App {
 
         if !car_models.is_empty() {
             ui.add_space(6.0);
-            ui.strong("Car links");
-            egui::Grid::new("car-links")
+            ui.strong("Car link");
+            egui::Grid::new("sprite-car-link")
                 .num_columns(2)
-                .striped(true)
                 .spacing([10.0, 4.0])
                 .show(ui, |ui| {
-                    for info in &car_details {
-                        ui.label("Codename");
-                        ui.monospace(car_model_label(info.model));
-                        ui.end_row();
-
-                        ui.label("Sprite");
-                        ui.monospace(info.sprite.to_string());
-                        ui.end_row();
-
-                        ui.label("Collision");
-                        ui.monospace(format!(
-                            "{} × {}",
-                            info.collision_width, info.collision_height
-                        ));
-                        ui.end_row();
-
-                        ui.label("Rating");
-                        ui.monospace(car_rating_label(info.rating));
-                        ui.end_row();
-
-                        ui.label("Remaps");
-                        ui.monospace(if info.remaps.is_empty() {
-                            "none".to_string()
-                        } else {
-                            info.remaps
-                                .iter()
-                                .map(|remap| remap.to_string())
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        });
-                        ui.end_row();
-
-                        ui.label("Doors");
-                        ui.monospace(car_doors_label(&info.doors)).on_hover_text(
-                            "Positions are relative to the car centre. A walk-in marker means the raw CARI X was outside ±64; the game adjusts it by ±64.",
-                        );
-                        ui.end_row();
-
-                        ui.label("Flags");
-                        ui.vertical(|ui| {
-                            for (bit, name, description) in CAR_INFO_FLAGS {
-                                let mut selected = info.info_flags & bit != 0;
-                                ui.add_enabled(
-                                    false,
-                                    egui::Checkbox::new(
-                                        &mut selected,
-                                        RichText::new(name).monospace(),
-                                    ),
-                                )
-                                .on_hover_text(format!("{description} (0x{bit:02X})"));
-                            }
-                            for (bit, name, description) in CAR_INFO_FLAGS_2 {
-                                let mut selected = info.info_flags_2 & bit != 0;
-                                ui.add_enabled(
-                                    false,
-                                    egui::Checkbox::new(
-                                        &mut selected,
-                                        RichText::new(name).monospace(),
-                                    ),
-                                )
-                                .on_hover_text(format!("{description} (0x{bit:02X})"));
-                            }
-                        });
-                        ui.end_row();
-                    }
+                    ui.label("Models");
+                    ui.monospace(
+                        car_models
+                            .iter()
+                            .map(|model| car_model_label(*model))
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                    );
+                    ui.end_row();
                 });
 
-            if let Some(palettes) = &self.palettes {
-                let own_virtual_palette = palettes.sprite_virtual_palette(index);
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("Show remap:");
-                    let own_colour = palette_preview_colour(palettes, own_virtual_palette);
-                    let own_selected = sprite_palette == SpritePalette::Own;
-                    let own_button = egui::Button::new(
-                        RichText::new("Original").color(text_colour_for(own_colour)),
-                    )
-                    .small()
-                    .fill(own_colour)
-                    .stroke(if own_selected {
-                        Stroke::new(2.0_f32, Color32::LIGHT_BLUE)
-                    } else {
-                        Stroke::NONE
-                    });
-                    if ui.add(own_button).clicked() {
-                        self.sprite_palette = SpritePalette::Own;
+            if let Some((vehicle_index, _)) = self
+                .car_infos
+                .iter()
+                .enumerate()
+                .find(|(_, info)| car_models.contains(&info.model))
+            {
+                if ui.button("Open vehicle").clicked() {
+                    self.selected_vehicle = vehicle_index;
+                    if let Some(info) = self.car_infos.get(vehicle_index) {
+                        let model = info.model;
+                        self.selected_sprite = self
+                            .sty
+                            .as_ref()
+                            .and_then(|sty| sty.car_sprite_index(model))
+                            .unwrap_or(self.selected_sprite);
                     }
-
-                    for remap in available_remaps {
-                        let virtual_palette = palettes.car_remap_virtual_palette(remap);
-                        let colour = palette_preview_colour(palettes, virtual_palette);
-                        let selected = sprite_palette == SpritePalette::CarRemap(remap);
-                        let button = egui::Button::new(
-                            RichText::new(format!("Remap {remap}")).color(text_colour_for(colour)),
-                        )
-                        .small()
-                        .fill(colour)
-                        .stroke(if selected {
-                            Stroke::new(2.0_f32, Color32::LIGHT_BLUE)
-                        } else {
-                            Stroke::NONE
-                        });
-                        if ui.add(button).clicked() {
-                            self.sprite_palette = SpritePalette::CarRemap(remap);
-                        }
-                    }
-                });
+                    self.sprite_palette = SpritePalette::Own;
+                    self.tab = Tab::Vehicles;
+                }
             }
         }
 
@@ -1670,6 +1620,405 @@ impl App {
         } else {
             ui.add_space(8.0);
             ui.label("This sprite is empty or cannot be decoded.");
+        }
+    }
+
+    fn vehicles_tab(&mut self, ctx: &egui::Context) {
+        egui::SidePanel::left("vehicle-list")
+            .resizable(true)
+            .default_width(230.0)
+            .show(ctx, |ui| self.vehicle_list(ui));
+
+        egui::SidePanel::right("vehicle-inspector")
+            .resizable(true)
+            .default_width(360.0)
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| self.vehicle_inspector(ui));
+            });
+
+        egui::CentralPanel::default().show(ctx, |ui| self.vehicle_preview(ui));
+    }
+
+    fn vehicle_list(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Vehicles");
+        ui.add_space(4.0);
+
+        if self.sty.is_none() {
+            ui.label("No file loaded.");
+            return;
+        }
+        if self.car_infos.is_empty() {
+            ui.label("This file has no CARI car-info section.");
+            return;
+        }
+
+        if self.selected_vehicle >= self.car_infos.len() {
+            self.selected_vehicle = self.car_infos.len() - 1;
+        }
+
+        ui.label(format!("{} CARI records", self.car_infos.len()));
+        ui.separator();
+
+        let mut selected = None;
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            for (index, info) in self.car_infos.iter().enumerate() {
+                let label = format!("{}\nsprite {}", car_model_label(info.model), info.sprite);
+                if ui
+                    .add_sized(
+                        [ui.available_width(), 40.0],
+                        egui::SelectableLabel::new(self.selected_vehicle == index, label),
+                    )
+                    .clicked()
+                {
+                    selected = Some(index);
+                }
+            }
+        });
+
+        if let Some(index) = selected {
+            self.selected_vehicle = index;
+            self.sprite_palette = SpritePalette::Own;
+            if let Some(info) = self.car_infos.get(index) {
+                let model = info.model;
+                self.selected_sprite = self
+                    .sty
+                    .as_ref()
+                    .and_then(|sty| sty.car_sprite_index(model))
+                    .unwrap_or(self.selected_sprite);
+            }
+        }
+    }
+
+    fn vehicle_inspector(&mut self, ui: &mut egui::Ui) {
+        let Some(metadata) = self.vehicle_metadata() else {
+            return;
+        };
+        let VehicleMetadata {
+            info,
+            sprite_index,
+            available_remaps,
+            sprite_palette,
+            virtual_palette,
+            palette_category,
+            physical_palette,
+        } = metadata;
+
+        self.sprite_palette = sprite_palette;
+
+        ui.heading(car_model_label(info.model));
+        ui.add_space(4.0);
+
+        egui::Grid::new("vehicle-metadata")
+            .num_columns(2)
+            .spacing([10.0, 4.0])
+            .show(ui, |ui| {
+                ui.label("Model ID");
+                ui.monospace(info.model.to_string());
+                ui.end_row();
+
+                ui.label("Local sprite");
+                ui.monospace(info.sprite.to_string());
+                ui.end_row();
+
+                if let Some(sprite_index) = sprite_index {
+                    ui.label("Global sprite");
+                    ui.monospace(sprite_index.to_string());
+                    ui.end_row();
+                }
+
+                ui.label("Collision");
+                ui.monospace(format!(
+                    "{} × {}",
+                    info.collision_width, info.collision_height
+                ));
+                ui.end_row();
+
+                ui.label("Rating");
+                ui.monospace(car_rating_label(info.rating));
+                ui.end_row();
+
+                ui.label("Passengers");
+                ui.monospace(info.passengers.to_string());
+                ui.end_row();
+
+                ui.label("Wreck");
+                ui.monospace(info.wreck.to_string());
+                ui.end_row();
+
+                ui.label("Wheel offsets");
+                ui.monospace(format!(
+                    "front {}, rear {}",
+                    info.front_wheel_offset, info.rear_wheel_offset
+                ));
+                ui.end_row();
+
+                ui.label("Window offsets");
+                ui.monospace(format!(
+                    "front {}, rear {}",
+                    info.front_window_offset, info.rear_window_offset
+                ));
+                ui.end_row();
+
+                if let Some(virtual_palette) = virtual_palette {
+                    ui.label("Virtual palette");
+                    ui.monospace(virtual_palette.to_string());
+                    ui.end_row();
+                }
+
+                if let Some((category, local_palette)) = palette_category {
+                    ui.label("Palette category");
+                    ui.monospace(format!("{category} {local_palette}"));
+                    ui.end_row();
+                }
+
+                if let Some(physical_palette) = physical_palette {
+                    ui.label("Physical palette");
+                    ui.monospace(physical_palette.to_string());
+                    ui.end_row();
+                }
+            });
+
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label("Remaps");
+            ui.monospace(if info.remaps.is_empty() {
+                "none".to_string()
+            } else {
+                info.remaps
+                    .iter()
+                    .map(|remap| remap.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            });
+        });
+
+        if let Some(palettes) = &self.palettes {
+            ui.horizontal_wrapped(|ui| {
+                if let Some(sprite_index) = sprite_index {
+                    let own_virtual_palette = palettes.sprite_virtual_palette(sprite_index);
+                    let own_colour = palette_preview_colour(palettes, own_virtual_palette);
+                    let own_selected = sprite_palette == SpritePalette::Own;
+                    let own_button = egui::Button::new(
+                        RichText::new("Original").color(text_colour_for(own_colour)),
+                    )
+                    .small()
+                    .fill(own_colour)
+                    .stroke(if own_selected {
+                        Stroke::new(2.0_f32, Color32::LIGHT_BLUE)
+                    } else {
+                        Stroke::NONE
+                    });
+                    if ui.add(own_button).clicked() {
+                        self.sprite_palette = SpritePalette::Own;
+                    }
+                }
+
+                for remap in available_remaps {
+                    let virtual_palette = palettes.car_remap_virtual_palette(remap);
+                    let colour = palette_preview_colour(palettes, virtual_palette);
+                    let selected = sprite_palette == SpritePalette::CarRemap(remap);
+                    let button = egui::Button::new(
+                        RichText::new(format!("Remap {remap}")).color(text_colour_for(colour)),
+                    )
+                    .small()
+                    .fill(colour)
+                    .stroke(if selected {
+                        Stroke::new(2.0_f32, Color32::LIGHT_BLUE)
+                    } else {
+                        Stroke::NONE
+                    });
+                    if ui.add(button).clicked() {
+                        self.sprite_palette = SpritePalette::CarRemap(remap);
+                    }
+                }
+            });
+        }
+
+        ui.separator();
+        ui.label("Doors");
+        ui.monospace(car_doors_label(&info.doors)).on_hover_text(
+            "Positions are relative to the car centre. A walk-in marker means the raw CARI X was outside ±64; the game adjusts it by ±64.",
+        );
+
+        ui.separator();
+        ui.label("Flags");
+        egui::Grid::new("vehicle-flags")
+            .num_columns(2)
+            .spacing([10.0, 3.0])
+            .show(ui, |ui| {
+                ui.label("Primary");
+                ui.horizontal_wrapped(|ui| {
+                    for (bit, name, description) in CAR_INFO_FLAGS {
+                        let mut selected = info.info_flags & bit != 0;
+                        ui.add_enabled(
+                            false,
+                            egui::Checkbox::new(&mut selected, RichText::new(name).monospace()),
+                        )
+                        .on_hover_text(format!("{description} (0x{bit:02X})"));
+                    }
+                });
+                ui.end_row();
+
+                ui.label("Secondary");
+                ui.horizontal_wrapped(|ui| {
+                    for (bit, name, description) in CAR_INFO_FLAGS_2 {
+                        let mut selected = info.info_flags_2 & bit != 0;
+                        ui.add_enabled(
+                            false,
+                            egui::Checkbox::new(&mut selected, RichText::new(name).monospace()),
+                        )
+                        .on_hover_text(format!("{description} (0x{bit:02X})"));
+                    }
+                });
+                ui.end_row();
+            });
+
+        ui.separator();
+        ui.horizontal(|ui| {
+            if let Some(sprite_index) = sprite_index {
+                if ui.button("Save PNG…").clicked() {
+                    self.export_sprite_png(sprite_index);
+                }
+            }
+            if ui.button("Show in Sprites").clicked() {
+                if let Some(sprite_index) = sprite_index {
+                    self.selected_sprite = sprite_index;
+                }
+                self.tab = Tab::Sprites;
+            }
+        });
+    }
+
+    fn vehicle_metadata(&mut self) -> Option<VehicleMetadata> {
+        if self.sty.is_none() || self.car_infos.is_empty() {
+            return None;
+        }
+        if self.selected_vehicle >= self.car_infos.len() {
+            self.selected_vehicle = self.car_infos.len() - 1;
+        }
+
+        let sty = self.sty.as_ref()?;
+        let info = self.car_infos.get(self.selected_vehicle)?.clone();
+        let sprite_index = sty.car_sprite_index(info.model);
+        let available_remaps = info.remaps.clone();
+        let sprite_palette = match self.sprite_palette {
+            SpritePalette::CarRemap(remap) if available_remaps.contains(&remap) => {
+                self.sprite_palette
+            }
+            SpritePalette::Own => self.sprite_palette,
+            _ => SpritePalette::Own,
+        };
+        let virtual_palette = self.palettes.as_ref().map(|palettes| match sprite_palette {
+            SpritePalette::Own => palettes.sprite_virtual_palette(sprite_index.unwrap_or(0)),
+            SpritePalette::CarRemap(remap) => palettes.car_remap_virtual_palette(remap),
+            _ => palettes.sprite_virtual_palette(sprite_index.unwrap_or(0)),
+        });
+        let palette_category = virtual_palette.and_then(|virtual_palette| {
+            self.palettes
+                .as_ref()
+                .and_then(|palettes| palettes.palette_category(virtual_palette))
+        });
+        let physical_palette = virtual_palette.and_then(|virtual_palette| {
+            self.palettes
+                .as_ref()
+                .and_then(|palettes| palettes.physical_palette(virtual_palette))
+        });
+
+        Some(VehicleMetadata {
+            info,
+            sprite_index,
+            available_remaps,
+            sprite_palette,
+            virtual_palette,
+            palette_category,
+            physical_palette,
+        })
+    }
+
+    fn vehicle_preview(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Vehicle preview");
+        ui.add_space(4.0);
+
+        let Some(metadata) = self.vehicle_metadata() else {
+            if self.car_infos.is_empty() {
+                ui.label("No CARI vehicle data in this file.");
+            }
+            return;
+        };
+        let VehicleMetadata {
+            info,
+            sprite_index,
+            available_remaps: _,
+            sprite_palette,
+            virtual_palette: _,
+            palette_category,
+            physical_palette: _,
+        } = metadata;
+        self.sprite_palette = sprite_palette;
+
+        ui.label(format!("Selected: {}", car_model_label(info.model)));
+        if let Some((category, local_palette)) = palette_category {
+            ui.label(format!("Palette: {category} {local_palette}"));
+        }
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.label("Zoom");
+            ui.add(egui::Slider::new(&mut self.vehicle_zoom, 1.0..=8.0).integer());
+        });
+        ui.add_space(4.0);
+
+        let Some(sprite_index) = sprite_index else {
+            ui.label("This vehicle has no sprite mapping.");
+            return;
+        };
+        let Some(entry) = self
+            .sty
+            .as_ref()
+            .and_then(|sty| sty.sprite_entry(sprite_index))
+        else {
+            ui.label("This vehicle has no decodable sprite entry.");
+            return;
+        };
+
+        if let Some(sprite) = self.palettes.as_ref().and_then(|palettes| {
+            self.sty.as_ref()?.parse_sprite_with_palette(
+                palettes,
+                sprite_index,
+                self.sprite_palette,
+            )
+        }) {
+            if let Some(texture) =
+                self.ensure_sprite_texture(ui.ctx(), sprite_index, self.sprite_palette)
+            {
+                let max_zoom =
+                    ((ui.available_width() - 20.0) / sprite.width.max(1) as f32).max(1.0);
+                let zoom = self.vehicle_zoom.min(max_zoom);
+                let size = Vec2::new(sprite.width as f32 * zoom, sprite.height as f32 * zoom);
+                let area = Vec2::new(
+                    ui.available_width().max(size.x + 16.0),
+                    (size.y + 16.0).max(120.0),
+                );
+                let (rect, _) = ui.allocate_exact_size(area, Sense::hover());
+                let image_rect = Rect::from_center_size(rect.center(), size);
+                paint_checkerboard(ui, image_rect.expand(8.0), 8.0);
+                egui::Image::from_texture((texture.id(), size))
+                    .texture_options(TextureOptions::NEAREST)
+                    .paint_at(ui, image_rect);
+                ui.painter().rect_stroke(
+                    image_rect,
+                    0.0,
+                    Stroke::new(1.0_f32, Color32::from_gray(110)),
+                    StrokeKind::Outside,
+                );
+                ui.add_space(4.0);
+                ui.label(format!(
+                    "{} × {} pixels  •  shown at {zoom:.1}×",
+                    entry.width, entry.height
+                ));
+            }
+        } else {
+            ui.add_space(8.0);
+            ui.label("This vehicle sprite is empty or cannot be decoded.");
         }
     }
 
@@ -1821,6 +2170,10 @@ impl App {
     }
 
     fn tile_inspector(&mut self, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical().show(ui, |ui| self.tile_inspector_inner(ui));
+    }
+
+    fn tile_inspector_inner(&mut self, ui: &mut egui::Ui) {
         ui.heading("Tile inspector");
         ui.add_space(4.0);
 
@@ -2089,6 +2442,10 @@ impl App {
     }
 
     fn palette_info(&mut self, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical().show(ui, |ui| self.palette_info_inner(ui));
+    }
+
+    fn palette_info_inner(&mut self, ui: &mut egui::Ui) {
         ui.heading("Palette data");
         ui.add_space(4.0);
 
@@ -2616,6 +2973,7 @@ impl eframe::App for App {
         match self.tab {
             Tab::Fonts => self.fonts_tab(ctx),
             Tab::Sprites => self.sprites_tab(ctx),
+            Tab::Vehicles => self.vehicles_tab(ctx),
             Tab::Tiles => self.tiles_tab(ctx),
             Tab::Palettes => self.palettes_tab(ctx),
             Tab::Text => {
@@ -3207,6 +3565,11 @@ mod ui_tests {
         app.sprite_object_filter = Some(7);
         let _ = ctx.run(egui::RawInput::default(), |ctx| app.sprites_tab(ctx));
         assert_eq!(app.selected_sprite, 0);
+
+        app.selected_vehicle = 0;
+        app.tab = Tab::Vehicles;
+        let _ = ctx.run(egui::RawInput::default(), |ctx| app.vehicles_tab(ctx));
+        assert_eq!(app.selected_sprite, 0);
     }
 
     #[test]
@@ -3224,6 +3587,7 @@ mod ui_tests {
         for tab in [
             Tab::Fonts,
             Tab::Sprites,
+            Tab::Vehicles,
             Tab::Tiles,
             Tab::Palettes,
             Tab::Text,
@@ -3233,6 +3597,7 @@ mod ui_tests {
             let _ = ctx.run(egui::RawInput::default(), |ctx| match tab {
                 Tab::Fonts => app.fonts_tab(ctx),
                 Tab::Sprites => app.sprites_tab(ctx),
+                Tab::Vehicles => app.vehicles_tab(ctx),
                 Tab::Tiles => app.tiles_tab(ctx),
                 Tab::Palettes => app.palettes_tab(ctx),
                 Tab::Text => {

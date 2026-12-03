@@ -14,7 +14,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use sty::{
     car_model_name, car_rating_name, char_for_glyph, spec_material_name, PaletteData,
-    SpritePalette, StyCarInfo, StyFile, StyObjectInfo, SPEC_FIRST_GROUP, SPEC_GROUP_COUNT,
+    SpritePalette, StyCarInfo, StyFile, StyObjectInfo, CAR_INFO_FLAGS, CAR_INFO_FLAGS_2,
+    SPEC_FIRST_GROUP, SPEC_GROUP_COUNT,
 };
 
 const GLYPH_CELL: f32 = 84.0;
@@ -1453,6 +1454,33 @@ impl App {
 
                         ui.label("Doors");
                         ui.monospace(info.doors.len().to_string());
+                        ui.end_row();
+
+                        ui.label("Flags");
+                        ui.vertical(|ui| {
+                            for (bit, name, description) in CAR_INFO_FLAGS {
+                                let mut selected = info.info_flags & bit != 0;
+                                ui.add_enabled(
+                                    false,
+                                    egui::Checkbox::new(
+                                        &mut selected,
+                                        RichText::new(name).monospace(),
+                                    ),
+                                )
+                                .on_hover_text(format!("{description} (0x{bit:02X})"));
+                            }
+                            for (bit, name, description) in CAR_INFO_FLAGS_2 {
+                                let mut selected = info.info_flags_2 & bit != 0;
+                                ui.add_enabled(
+                                    false,
+                                    egui::Checkbox::new(
+                                        &mut selected,
+                                        RichText::new(name).monospace(),
+                                    ),
+                                )
+                                .on_hover_text(format!("{description} (0x{bit:02X})"));
+                            }
+                        });
                         ui.end_row();
                     }
                 });

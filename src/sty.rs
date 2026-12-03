@@ -483,6 +483,32 @@ pub fn car_rating_name(rating: u8) -> Option<&'static str> {
     }
 }
 
+/// Flag names and descriptions for the `CARI` `info_flags` byte.
+pub const CAR_INFO_FLAGS: [(u8, &str, &str); 8] = [
+    (0x01, "ped_jump", "too high for a ped to jump"),
+    (
+        0x02,
+        "emerg_lights",
+        "has emergency lights (e.g. police car)",
+    ),
+    (
+        0x04,
+        "roof_lights",
+        "has roof lights (come on with headlights)",
+    ),
+    (0x08, "cab", "can be used as an artic cab"),
+    (0x10, "trailer", "can be used as an artic trailer"),
+    (0x20, "forhire_lights", "has for-hire lights (e.g. taxi)"),
+    (0x40, "roof_decal", "has a roof decal (e.g. TV van)"),
+    (0x80, "rear_emerg_lights", "has rear emergency lights"),
+];
+
+/// Flag names and descriptions for the `CARI` `info_flags_2` byte.
+pub const CAR_INFO_FLAGS_2: [(u8, &str, &str); 2] = [
+    (0x01, "collide_over", "can drive over other cars"),
+    (0x02, "popup", "has popup headlights"),
+];
+
 /// One two-byte record of the `OBJI` section.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StyObjectInfo {

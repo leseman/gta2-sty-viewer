@@ -100,6 +100,15 @@ pub struct StySprite {
 }
 
 impl StySprite {
+    /// An empty sprite with the given dimensions.
+    pub fn blank(width: u16, height: u16) -> Self {
+        Self {
+            width,
+            height,
+            pixels: vec![0; width as usize * height as usize * 4],
+        }
+    }
+
     /// Whether the decoded sprite contains at least one opaque pixel.
     pub fn has_visible_pixels(&self) -> bool {
         self.pixels
@@ -107,6 +116,65 @@ impl StySprite {
             .0
             .iter()
             .any(|pixel| pixel[3] != 0)
+    }
+
+    /// Apply a delta's palette indices, replacing pixels in place.
+    pub(crate) fn apply_delta(
+        mut self,
+        palettes: &PaletteData,
+        virtual_palette: u16,
+        delta: &StyCarDelta,
+    ) -> Self {
+        let colours = palettes.rgb_palette(virtual_palette);
+        for instruction in &delta.instructions {
+            for (position, &colour_index) in
+                (instruction.offset as usize..).zip(instruction.data.iter())
+            {
+                let x = position % 256;
+                let y = position / 256;
+                if x >= self.width as usize || y >= self.height as usize {
+                    continue;
+                }
+
+                let destination = (y * self.width as usize + x) * 4;
+                if colour_index == 0 {
+                    self.pixels[destination..destination + 4].fill(0);
+                } else {
+                    let [red, green, blue] = colours[colour_index as usize];
+                    self.pixels[destination] = red;
+                    self.pixels[destination + 1] = green;
+                    self.pixels[destination + 2] = blue;
+                    self.pixels[destination + 3] = 255;
+                }
+            }
+        }
+        self
+    }
+
+    /// Crop to a rectangle, returning `None` for an empty intersection.
+    pub(crate) fn cropped(&self, x: usize, y: usize, width: usize, height: usize) -> Option<Self> {
+        let sprite_width = self.width as usize;
+        let sprite_height = self.height as usize;
+        let x = x.min(sprite_width);
+        let y = y.min(sprite_height);
+        let width = width.min(sprite_width.saturating_sub(x));
+        let height = height.min(sprite_height.saturating_sub(y));
+        if width == 0 || height == 0 {
+            return None;
+        }
+
+        let mut pixels = Vec::with_capacity(width * height * 4);
+        for line in y..y + height {
+            let source = (line * sprite_width + x) * 4;
+            let length = width * 4;
+            pixels.extend_from_slice(&self.pixels[source..source + length]);
+        }
+
+        Some(Self {
+            width: width as u16,
+            height: height as u16,
+            pixels,
+        })
     }
 }
 
@@ -361,6 +429,88 @@ impl StyCarDoor {
         } else {
             self.x
         }
+    }
+}
+
+/// One run of changed pixels stored in `DELS`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StyDeltaInstruction {
+    /// Offset from the previous changed pixel.
+    pub offset: u16,
+    /// Palette indices to write, one byte per pixel.
+    pub data: Vec<u8>,
+}
+
+/// One delta image stored for a car sprite.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StyCarDelta {
+    /// Local sprite number within the car sprite range.
+    pub sprite: u16,
+    pub instructions: Vec<StyDeltaInstruction>,
+}
+
+impl StyCarDelta {
+    /// The bounding box of all changed pixels.
+    ///
+    /// Delta positions use the game's 256-byte row stride. The result is
+    /// `(x, y, width, height)` and covers every pixel written by the delta,
+    /// even when that pixel is written with palette index zero.
+    pub fn bounds(&self) -> Option<(usize, usize, usize, usize)> {
+        let mut min_x = usize::MAX;
+        let mut min_y = usize::MAX;
+        let mut max_x = 0;
+        let mut max_y = 0;
+        let mut any = false;
+
+        for instruction in &self.instructions {
+            for (position, _) in (instruction.offset as usize..).zip(instruction.data.iter()) {
+                let x = position % 256;
+                let y = position / 256;
+                min_x = min_x.min(x);
+                min_y = min_y.min(y);
+                max_x = max_x.max(x);
+                max_y = max_y.max(y);
+                any = true;
+            }
+        }
+
+        any.then(|| (min_x, min_y, max_x - min_x + 1, max_y - min_y + 1))
+    }
+}
+
+/// Typical use of the first delta IDs, as documented by the game/community.
+pub fn car_delta_use(id: usize) -> &'static str {
+    match id {
+        0 => "rear right dent",
+        1 => "rear left dent",
+        2 => "front left dent",
+        3 => "front right dent",
+        4 => "windscreen damage",
+        5 => "left brake light",
+        6 => "left headlight",
+        7 => "left front door #1",
+        8 => "left front door #2",
+        9 => "left front door #3",
+        10 => "left front door #4",
+        11 => "left back door #1",
+        12 => "left back door #2",
+        13 => "left back door #3",
+        14 => "left back door #4",
+        15 => "emergency lights #1 / roof decal",
+        16 => "emergency lights #2",
+        17 => "right rear emergency light",
+        18 => "left rear emergency light",
+        22 => "right brake light (mirror)",
+        23 => "right headlight (mirror)",
+        24 => "right front door #1",
+        25 => "right front door #2",
+        26 => "right front door #3",
+        27 => "right front door #4",
+        28 => "right back door #1",
+        29 => "right back door #2",
+        30 => "right back door #3",
+        31 => "right back door #4",
+        _ => "unknown",
     }
 }
 
@@ -870,6 +1020,116 @@ impl StyFile {
     /// `code_obj/546` is `sprite_graphic_bases()[2] + 546`.
     pub fn code_object_sprite_index(&self, object_id: u16) -> Option<usize> {
         Some(self.sprite_graphic_bases()?[2] as usize + object_id as usize)
+    }
+
+    /// The delta sets stored for one local car sprite.
+    ///
+    /// `DELX` groups delta streams by car sprite and `DELS` stores each
+    /// stream as `(offset, length, data)` records. Truncated trailing data is
+    /// ignored rather than treated as a malformed file.
+    pub fn car_deltas(&self, sprite: u16) -> Vec<StyCarDelta> {
+        let (Some(delta_index), Some(delta_store)) = (self.section(b"DELX"), self.section(b"DELS"))
+        else {
+            return Vec::new();
+        };
+
+        let index_data = &delta_index.data;
+        let store_data = &delta_store.data;
+        let mut sets = Vec::new();
+        let mut index_offset = 0;
+        let mut store_offset = 0;
+
+        while index_offset + 4 <= index_data.len() {
+            let sprite =
+                u16::from_le_bytes([index_data[index_offset], index_data[index_offset + 1]]);
+            let count = index_data[index_offset + 2] as usize;
+            let sizes_offset = index_offset + 4;
+            let sizes_end = sizes_offset + count * 2;
+            if sizes_end > index_data.len() {
+                break;
+            }
+
+            let mut instructions = Vec::with_capacity(count);
+            for size_bytes in index_data[sizes_offset..sizes_end].as_chunks::<2>().0 {
+                let _length = u16::from_le_bytes([size_bytes[0], size_bytes[1]]) as usize;
+                if store_offset + 3 > store_data.len() {
+                    break;
+                }
+                let offset =
+                    u16::from_le_bytes([store_data[store_offset], store_data[store_offset + 1]]);
+                let data_length = store_data[store_offset + 2] as usize;
+                let data_end = store_offset + 3 + data_length;
+                if data_end > store_data.len() {
+                    break;
+                }
+                instructions.push(StyDeltaInstruction {
+                    offset,
+                    data: store_data[store_offset + 3..data_end].to_vec(),
+                });
+                store_offset = data_end;
+            }
+
+            sets.push(StyCarDelta {
+                sprite,
+                instructions,
+            });
+            index_offset = sizes_end;
+        }
+
+        sets.into_iter()
+            .filter(|set| set.sprite == sprite)
+            .collect()
+    }
+
+    /// The number of deltas stored for one local car sprite.
+    pub fn car_delta_count(&self, sprite: u16) -> usize {
+        self.car_deltas(sprite).len()
+    }
+
+    /// Apply one car delta to a sprite.
+    ///
+    /// With `overlay` the delta is applied to the decoded vehicle sprite.
+    /// Without it the result is cropped to the delta's changed pixels, so a
+    /// small dent can be viewed on its own.
+    pub fn parse_sprite_with_delta(
+        &self,
+        palettes: &PaletteData,
+        sprite_index: usize,
+        palette: SpritePalette,
+        delta_id: usize,
+        overlay: bool,
+    ) -> Option<StySprite> {
+        let bases = self.sprite_graphic_bases()?;
+        let counts = self.sprite_graphic_counts()?;
+        let base = bases[0] as usize;
+        let local_sprite = sprite_index.checked_sub(base)?;
+        if local_sprite >= counts[0] as usize {
+            return None;
+        }
+        let delta = self
+            .car_deltas(local_sprite as u16)
+            .into_iter()
+            .nth(delta_id)?;
+        let entry = self.sprite_entry(sprite_index)?;
+        let virtual_palette = match palette {
+            SpritePalette::Own => palettes.sprite_virtual_palette(sprite_index),
+            SpritePalette::CarRemap(remap) => palettes.car_remap_virtual_palette(remap),
+            _ => return None,
+        };
+
+        let base = if overlay {
+            self.parse_sprite_with_palette(palettes, sprite_index, palette)?
+        } else {
+            StySprite::blank(entry.width, entry.height)
+        };
+        let result = base.apply_delta(palettes, virtual_palette, &delta);
+
+        if overlay {
+            Some(result)
+        } else {
+            let (x, y, width, height) = delta.bounds()?;
+            result.cropped(x, y, width, height)
+        }
     }
 
     /// The two-byte map-object records of the `OBJI` section.
@@ -1491,6 +1751,74 @@ mod tests {
         assert_eq!(car_turret(17).map(|turret| turret.object_id), Some(278));
         assert_eq!(car_turret(22).map(|turret| turret.object_id), Some(285));
         assert!(car_turret(0).is_none());
+    }
+
+    #[test]
+    fn parses_and_applies_car_deltas() {
+        let mut file = Vec::new();
+        file.extend_from_slice(b"GBST");
+        file.extend_from_slice(&700u16.to_le_bytes());
+
+        let mut ppal = vec![0u8; 65536];
+        ppal[256 + 2] = 255; // physical 0, colour 1: red
+        ppal[512 + 1] = 255; // physical 0, colour 2: green
+        push_section(&mut file, b"PPAL", &ppal);
+
+        let mut sprb = Vec::new();
+        for count in [1u16, 0, 0, 0, 0, 0] {
+            sprb.extend_from_slice(&count.to_le_bytes());
+        }
+        push_section(&mut file, b"SPRB", &sprb);
+
+        push_section(&mut file, b"PALX", &vec![0u8; 32768]);
+
+        let mut sprg = vec![0u8; 512];
+        sprg[0] = 1;
+        sprg[1] = 2;
+        push_section(&mut file, b"SPRG", &sprg);
+
+        push_section(&mut file, b"SPRX", &sprite_table_entry(0, 2, 1));
+
+        let mut delx = Vec::new();
+        delx.extend_from_slice(&0u16.to_le_bytes());
+        delx.push(1); // one delta
+        delx.push(0);
+        delx.extend_from_slice(&6u16.to_le_bytes()); // six bytes in DELS
+        push_section(&mut file, b"DELX", &delx);
+
+        let mut dels = Vec::new();
+        dels.extend_from_slice(&1u16.to_le_bytes()); // start at x=1
+        dels.push(1);
+        dels.push(1); // palette index 1
+        push_section(&mut file, b"DELS", &dels);
+
+        push_section(&mut file, b"PALB", &[0u8; 16]);
+
+        let sty = StyFile::parse(&file).unwrap();
+        let palettes = sty.extract_palette_data().unwrap();
+        let deltas = sty.car_deltas(0);
+        assert_eq!(deltas.len(), 1);
+        assert_eq!(sty.car_delta_count(0), 1);
+        assert_eq!(deltas[0].instructions.len(), 1);
+        assert_eq!(deltas[0].bounds(), Some((1, 0, 1, 1)));
+        assert_eq!(car_delta_use(2), "front left dent");
+
+        let base = sty
+            .parse_sprite_with_palette(&palettes, 0, SpritePalette::Own)
+            .unwrap();
+        assert_eq!(base.pixels, [255, 0, 0, 255, 0, 255, 0, 255]);
+
+        let overlay = sty
+            .parse_sprite_with_delta(&palettes, 0, SpritePalette::Own, 0, true)
+            .unwrap();
+        assert_eq!(overlay.width, 2);
+        assert_eq!(overlay.pixels, [255, 0, 0, 255, 255, 0, 0, 255]);
+
+        let only = sty
+            .parse_sprite_with_delta(&palettes, 0, SpritePalette::Own, 0, false)
+            .unwrap();
+        assert_eq!((only.width, only.height), (1, 1));
+        assert_eq!(only.pixels, [255, 0, 0, 255]);
     }
 
     #[test]

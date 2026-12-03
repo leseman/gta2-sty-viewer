@@ -13,8 +13,8 @@ use eframe::egui::{
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use sty::{
-    car_model_name, car_rating_name, car_turret, char_for_glyph, spec_material_name, PaletteData,
-    SpritePalette, StyCarDoor, StyCarInfo, StyFile, StyObjectInfo, CAR_INFO_FLAGS,
+    car_delta_use, car_model_name, car_rating_name, car_turret, char_for_glyph, spec_material_name,
+    PaletteData, SpritePalette, StyCarDoor, StyCarInfo, StyFile, StyObjectInfo, CAR_INFO_FLAGS,
     CAR_INFO_FLAGS_2, SPEC_FIRST_GROUP, SPEC_GROUP_COUNT, SPRITE_CATEGORY_LABELS,
 };
 
@@ -119,11 +119,14 @@ struct App {
     sprite_zoom: f32,
     sprite_category_filter: Option<usize>,
     sprite_textures: HashMap<(usize, SpritePalette), TextureHandle>,
+    vehicle_delta_textures: HashMap<(usize, SpritePalette, usize, bool), TextureHandle>,
     sprite_palette: SpritePalette,
     car_infos: Vec<StyCarInfo>,
     object_infos: Vec<StyObjectInfo>,
     selected_vehicle: usize,
     vehicle_zoom: f32,
+    vehicle_delta: Option<usize>,
+    vehicle_delta_overlay: bool,
     vehicle_show_turret: bool,
     vehicle_show_hitbox: bool,
     selected_tile: usize,
@@ -168,11 +171,14 @@ impl App {
             sprite_zoom: 3.0,
             sprite_category_filter: None,
             sprite_textures: HashMap::new(),
+            vehicle_delta_textures: HashMap::new(),
             sprite_palette: SpritePalette::Own,
             car_infos: Vec::new(),
             object_infos: Vec::new(),
             selected_vehicle: 0,
             vehicle_zoom: 3.0,
+            vehicle_delta: None,
+            vehicle_delta_overlay: true,
             vehicle_show_turret: true,
             vehicle_show_hitbox: false,
             selected_tile: 0,
@@ -221,6 +227,7 @@ impl App {
                 self.glyph_textures.clear();
                 self.glyph_visibility.clear();
                 self.sprite_textures.clear();
+                self.vehicle_delta_textures.clear();
                 self.tile_textures.clear();
                 self.tile_groups.clear();
                 self.car_infos.clear();
@@ -229,6 +236,7 @@ impl App {
 
                 self.sprite_palette = SpritePalette::Own;
                 self.selected_vehicle = 0;
+                self.vehicle_delta = None;
                 self.loaded_path = Some(path);
                 self.error = Some(format!("Could not read {display_path}: {error}"));
                 return;
@@ -258,6 +266,7 @@ impl App {
 
                 self.sprite_palette = SpritePalette::Own;
                 self.selected_vehicle = 0;
+                self.vehicle_delta = None;
                 remember_last_path(&path);
                 self.loaded_path = Some(path);
                 self.notice = None;
@@ -270,6 +279,7 @@ impl App {
                 self.glyph_textures.clear();
                 self.glyph_visibility.clear();
                 self.sprite_textures.clear();
+                self.vehicle_delta_textures.clear();
                 self.tile_textures.clear();
                 self.tile_groups.clear();
                 self.tile_groups = self
@@ -285,6 +295,7 @@ impl App {
                 self.glyph_textures.clear();
                 self.glyph_visibility.clear();
                 self.sprite_textures.clear();
+                self.vehicle_delta_textures.clear();
                 self.tile_textures.clear();
                 self.tile_groups.clear();
                 self.car_infos.clear();
@@ -293,6 +304,7 @@ impl App {
 
                 self.sprite_palette = SpritePalette::Own;
                 self.selected_vehicle = 0;
+                self.vehicle_delta = None;
                 self.loaded_path = Some(path);
                 self.notice = None;
                 self.error = Some(error);
@@ -527,6 +539,42 @@ impl App {
             TextureOptions::NEAREST,
         );
         self.sprite_textures.insert(key, texture.clone());
+        Some(texture)
+    }
+
+    fn ensure_vehicle_delta_texture(
+        &mut self,
+        ctx: &egui::Context,
+        index: usize,
+        palette: SpritePalette,
+        delta_id: usize,
+        overlay: bool,
+    ) -> Option<TextureHandle> {
+        let key = (index, palette, delta_id, overlay);
+        if let Some(texture) = self.vehicle_delta_textures.get(&key) {
+            return Some(texture.clone());
+        }
+
+        let sprite = self.sty.as_ref()?.parse_sprite_with_delta(
+            self.palettes.as_ref()?,
+            index,
+            palette,
+            delta_id,
+            overlay,
+        )?;
+        if !sprite.has_visible_pixels() {
+            return None;
+        }
+        let image = ColorImage::from_rgba_unmultiplied(
+            [sprite.width as usize, sprite.height as usize],
+            &sprite.pixels,
+        );
+        let texture = ctx.load_texture(
+            format!("vehicle-delta-{index}-{palette:?}-{delta_id}-{overlay}"),
+            image,
+            TextureOptions::NEAREST,
+        );
+        self.vehicle_delta_textures.insert(key, texture.clone());
         Some(texture)
     }
 
@@ -1616,6 +1664,7 @@ impl App {
         if let Some(index) = selected {
             self.selected_vehicle = index;
             self.sprite_palette = SpritePalette::Own;
+            self.vehicle_delta = None;
             if let Some(info) = self.car_infos.get(index) {
                 let model = info.model;
                 self.selected_sprite = self
@@ -1810,6 +1859,58 @@ impl App {
             });
         }
 
+        let delta_count = self
+            .sty
+            .as_ref()
+            .map(|sty| sty.car_delta_count(info.sprite.into()))
+            .unwrap_or(0);
+        ui.separator();
+        ui.strong(format!("Deltas ({delta_count})"));
+        ui.horizontal_wrapped(|ui| {
+            let default_selected = self.vehicle_delta.is_none();
+            let default_button =
+                egui::Button::new("Default vehicle")
+                    .small()
+                    .stroke(if default_selected {
+                        Stroke::new(2.0_f32, Color32::LIGHT_BLUE)
+                    } else {
+                        Stroke::NONE
+                    });
+            if ui.add(default_button).clicked() {
+                self.vehicle_delta = None;
+            }
+
+            for delta_id in 0..delta_count {
+                let selected = self.vehicle_delta == Some(delta_id);
+                let button = egui::Button::new(format!("{delta_id}: {}", car_delta_use(delta_id)))
+                    .small()
+                    .stroke(if selected {
+                        Stroke::new(2.0_f32, Color32::LIGHT_BLUE)
+                    } else {
+                        Stroke::NONE
+                    });
+                if ui.add(button).clicked() {
+                    self.vehicle_delta = Some(delta_id);
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.add_enabled(
+                self.vehicle_delta.is_some(),
+                egui::Checkbox::new(&mut self.vehicle_delta_overlay, "Overlay on car"),
+            )
+            .on_hover_text(
+                "Show the selected delta on the full vehicle. When off, show only the delta's changed pixels.",
+            );
+        });
+        match self.vehicle_delta {
+            Some(delta_id) => ui.label(format!(
+                "Selected delta {delta_id}: {}",
+                car_delta_use(delta_id)
+            )),
+            None => ui.label("Selected delta: none"),
+        };
+
         ui.separator();
         ui.label("Doors");
         if info.doors.is_empty() {
@@ -1926,6 +2027,10 @@ impl App {
     }
 
     fn vehicle_preview(&mut self, ui: &mut egui::Ui) {
+        egui::ScrollArea::both().show(ui, |ui| self.vehicle_preview_inner(ui));
+    }
+
+    fn vehicle_preview_inner(&mut self, ui: &mut egui::Ui) {
         ui.heading("Vehicle preview");
         ui.add_space(4.0);
 
@@ -1950,6 +2055,17 @@ impl App {
         if let Some((category, local_palette)) = palette_category {
             ui.label(format!("Palette: {category} {local_palette}"));
         }
+        match self.vehicle_delta {
+            Some(delta_id) => {
+                ui.label(format!("Delta {delta_id}: {}", car_delta_use(delta_id)));
+                if ui.button("Reset to vehicle").clicked() {
+                    self.vehicle_delta = None;
+                }
+            }
+            None => {
+                ui.label("Default vehicle");
+            }
+        }
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             ui.label("Zoom");
@@ -1961,157 +2077,177 @@ impl App {
             ui.label("This vehicle has no sprite mapping.");
             return;
         };
-        let Some(entry) = self
-            .sty
-            .as_ref()
-            .and_then(|sty| sty.sprite_entry(sprite_index))
-        else {
-            ui.label("This vehicle has no decodable sprite entry.");
+        let delta_id = self.vehicle_delta;
+        let show_vehicle_overlays = delta_id.is_none() || self.vehicle_delta_overlay;
+        let sprite = if let Some(delta_id) = delta_id {
+            self.palettes.as_ref().and_then(|palettes| {
+                self.sty.as_ref()?.parse_sprite_with_delta(
+                    palettes,
+                    sprite_index,
+                    self.sprite_palette,
+                    delta_id,
+                    self.vehicle_delta_overlay,
+                )
+            })
+        } else {
+            self.palettes.as_ref().and_then(|palettes| {
+                self.sty.as_ref()?.parse_sprite_with_palette(
+                    palettes,
+                    sprite_index,
+                    self.sprite_palette,
+                )
+            })
+        };
+        let Some(sprite) = sprite else {
+            ui.add_space(8.0);
+            ui.label("This vehicle delta is empty or cannot be decoded.");
+            return;
+        };
+        let texture = if let Some(delta_id) = delta_id {
+            self.ensure_vehicle_delta_texture(
+                ui.ctx(),
+                sprite_index,
+                self.sprite_palette,
+                delta_id,
+                self.vehicle_delta_overlay,
+            )
+        } else {
+            self.ensure_sprite_texture(ui.ctx(), sprite_index, self.sprite_palette)
+        };
+        let Some(texture) = texture else {
+            ui.add_space(8.0);
+            ui.label("This vehicle preview is empty or cannot be decoded.");
             return;
         };
 
-        let turret_data = self
-            .vehicle_show_turret
-            .then(|| car_turret(info.model))
-            .flatten()
-            .and_then(|turret| {
-                let turret_index = self
-                    .sty
-                    .as_ref()?
-                    .code_object_sprite_index(turret.object_id)?;
-                let turret_entry = self.sty.as_ref()?.sprite_entry(turret_index)?;
-                let texture =
-                    self.ensure_sprite_texture(ui.ctx(), turret_index, SpritePalette::Own)?;
-                Some((turret, turret_entry, texture))
+        {
+            let turret_data = if show_vehicle_overlays {
+                self.vehicle_show_turret
+                    .then(|| car_turret(info.model))
+                    .flatten()
+                    .and_then(|turret| {
+                        let turret_index = self
+                            .sty
+                            .as_ref()?
+                            .code_object_sprite_index(turret.object_id)?;
+                        let turret_entry = self.sty.as_ref()?.sprite_entry(turret_index)?;
+                        let texture =
+                            self.ensure_sprite_texture(ui.ctx(), turret_index, SpritePalette::Own)?;
+                        Some((turret, turret_entry, texture))
+                    })
+            } else {
+                None
+            };
+            let max_zoom = ((ui.available_width() - 20.0) / sprite.width.max(1) as f32).max(1.0);
+            let zoom = self.vehicle_zoom.min(max_zoom);
+            let base_size = Vec2::new(sprite.width as f32, sprite.height as f32);
+            let mut bounds = Rect::from_min_size(Pos2::ZERO, base_size);
+            let turret_rect = turret_data.as_ref().map(|(turret, turret_entry, _)| {
+                let turret_size = Vec2::new(turret_entry.width as f32, turret_entry.height as f32);
+                let turret_min = Vec2::new(
+                    ((base_size.x - turret_size.x) / 2.0 + turret.x_offset as f32).floor(),
+                    ((base_size.y - turret_size.y) / 2.0 + turret.y_offset as f32).floor(),
+                );
+                let rect = Rect::from_min_size(Pos2::new(turret_min.x, turret_min.y), turret_size);
+                bounds = bounds.union(rect);
+                rect
             });
 
-        if let Some(sprite) = self.palettes.as_ref().and_then(|palettes| {
-            self.sty.as_ref()?.parse_sprite_with_palette(
-                palettes,
-                sprite_index,
-                self.sprite_palette,
-            )
-        }) {
-            if let Some(texture) =
-                self.ensure_sprite_texture(ui.ctx(), sprite_index, self.sprite_palette)
-            {
-                let max_zoom =
-                    ((ui.available_width() - 20.0) / sprite.width.max(1) as f32).max(1.0);
-                let zoom = self.vehicle_zoom.min(max_zoom);
-                let base_size = Vec2::new(sprite.width as f32, sprite.height as f32);
-                let mut bounds = Rect::from_min_size(Pos2::ZERO, base_size);
-                let turret_rect = turret_data.as_ref().map(|(turret, turret_entry, _)| {
-                    let turret_size =
-                        Vec2::new(turret_entry.width as f32, turret_entry.height as f32);
-                    let turret_min = Vec2::new(
-                        ((base_size.x - turret_size.x) / 2.0 + turret.x_offset as f32).floor(),
-                        ((base_size.y - turret_size.y) / 2.0 + turret.y_offset as f32).floor(),
-                    );
-                    let rect =
-                        Rect::from_min_size(Pos2::new(turret_min.x, turret_min.y), turret_size);
-                    bounds = bounds.union(rect);
-                    rect
-                });
+            let content_size = bounds.size() * zoom;
+            let area = Vec2::new(
+                ui.available_width().max(content_size.x + 16.0),
+                (content_size.y + 16.0).max(120.0),
+            );
+            let (rect, _) = ui.allocate_exact_size(area, Sense::hover());
+            let content_rect = Rect::from_center_size(rect.center(), content_size);
+            let to_screen = |point: Pos2| content_rect.min + (point - bounds.min) * zoom;
 
-                let content_size = bounds.size() * zoom;
-                let area = Vec2::new(
-                    ui.available_width().max(content_size.x + 16.0),
-                    (content_size.y + 16.0).max(120.0),
-                );
-                let (rect, _) = ui.allocate_exact_size(area, Sense::hover());
-                let content_rect = Rect::from_center_size(rect.center(), content_size);
-                let to_screen = |point: Pos2| content_rect.min + (point - bounds.min) * zoom;
+            paint_checkerboard(ui, content_rect.expand(8.0), 8.0);
+            let image_rect = Rect::from_min_size(to_screen(Pos2::ZERO), base_size * zoom);
+            egui::Image::from_texture((texture.id(), base_size * zoom))
+                .texture_options(TextureOptions::NEAREST)
+                .paint_at(ui, image_rect);
 
-                paint_checkerboard(ui, content_rect.expand(8.0), 8.0);
-                let image_rect = Rect::from_min_size(to_screen(Pos2::ZERO), base_size * zoom);
-                egui::Image::from_texture((texture.id(), base_size * zoom))
+            if let Some((turret, _, turret_texture)) = turret_data.as_ref() {
+                let turret_rect = turret_rect.expect("turret rect should exist");
+                let turret_screen =
+                    Rect::from_min_size(to_screen(turret_rect.min), turret_rect.size() * zoom);
+                egui::Image::from_texture((turret_texture.id(), turret_screen.size()))
                     .texture_options(TextureOptions::NEAREST)
-                    .paint_at(ui, image_rect);
+                    .rotate(turret.rotation, Vec2::splat(0.5))
+                    .paint_at(ui, turret_screen);
+            }
 
-                if let Some((turret, _, turret_texture)) = turret_data.as_ref() {
-                    let turret_rect = turret_rect.expect("turret rect should exist");
-                    let turret_screen =
-                        Rect::from_min_size(to_screen(turret_rect.min), turret_rect.size() * zoom);
-                    egui::Image::from_texture((turret_texture.id(), turret_screen.size()))
-                        .texture_options(TextureOptions::NEAREST)
-                        .rotate(turret.rotation, Vec2::splat(0.5))
-                        .paint_at(ui, turret_screen);
-                }
+            ui.painter().rect_stroke(
+                image_rect,
+                0.0,
+                Stroke::new(1.0_f32, Color32::from_gray(110)),
+                StrokeKind::Outside,
+            );
 
-                ui.painter().rect_stroke(
-                    image_rect,
+            if show_vehicle_overlays && self.vehicle_show_hitbox {
+                let painter = ui.painter();
+                let centre = base_size / 2.0;
+                let collision_size =
+                    Vec2::new(info.collision_width as f32, info.collision_height as f32);
+                let collision_rect = Rect::from_center_size(
+                    to_screen(Pos2::new(centre.x, centre.y)),
+                    collision_size * zoom,
+                );
+                painter.rect_stroke(
+                    collision_rect,
                     0.0,
-                    Stroke::new(1.0_f32, Color32::from_gray(110)),
-                    StrokeKind::Outside,
+                    Stroke::new(zoom.max(1.0), Color32::WHITE),
+                    StrokeKind::Inside,
                 );
 
-                if self.vehicle_show_hitbox {
-                    let painter = ui.painter();
-                    let centre = base_size / 2.0;
-                    let collision_size =
-                        Vec2::new(info.collision_width as f32, info.collision_height as f32);
-                    let collision_rect = Rect::from_center_size(
-                        to_screen(Pos2::new(centre.x, centre.y)),
-                        collision_size * zoom,
+                let overlay_box = |front: i8, rear: i8, colour: Color32| {
+                    let height = front as f32 - rear as f32;
+                    if height <= 0.0 {
+                        return;
+                    }
+                    let rect = Rect::from_min_size(
+                        to_screen(Pos2::new(
+                            centre.x - collision_size.x / 2.0,
+                            centre.y + rear as f32,
+                        )),
+                        Vec2::new(collision_size.x * zoom, height * zoom),
                     );
                     painter.rect_stroke(
-                        collision_rect,
+                        rect,
                         0.0,
-                        Stroke::new(zoom.max(1.0), Color32::WHITE),
+                        Stroke::new(zoom.max(1.0), colour),
                         StrokeKind::Inside,
                     );
+                };
+                overlay_box(
+                    info.front_wheel_offset,
+                    info.rear_wheel_offset,
+                    Color32::from_rgb(255, 136, 136),
+                );
+                overlay_box(
+                    info.front_window_offset,
+                    info.rear_window_offset,
+                    Color32::from_rgb(136, 136, 255),
+                );
 
-                    let overlay_box = |front: i8, rear: i8, colour: Color32| {
-                        let height = front as f32 - rear as f32;
-                        if height <= 0.0 {
-                            return;
-                        }
-                        let rect = Rect::from_min_size(
-                            to_screen(Pos2::new(
-                                centre.x - collision_size.x / 2.0,
-                                centre.y + rear as f32,
-                            )),
-                            Vec2::new(collision_size.x * zoom, height * zoom),
-                        );
-                        painter.rect_stroke(
-                            rect,
-                            0.0,
-                            Stroke::new(zoom.max(1.0), colour),
-                            StrokeKind::Inside,
-                        );
-                    };
-                    overlay_box(
-                        info.front_wheel_offset,
-                        info.rear_wheel_offset,
-                        Color32::from_rgb(255, 136, 136),
+                for door in &info.doors {
+                    painter.circle_filled(
+                        to_screen(Pos2::new(
+                            centre.x + door.adjusted_x() as f32,
+                            centre.y + door.y as f32,
+                        )),
+                        3.0 * zoom.max(1.0),
+                        Color32::from_rgb(0, 255, 136),
                     );
-                    overlay_box(
-                        info.front_window_offset,
-                        info.rear_window_offset,
-                        Color32::from_rgb(136, 136, 255),
-                    );
-
-                    for door in &info.doors {
-                        painter.circle_filled(
-                            to_screen(Pos2::new(
-                                centre.x + door.adjusted_x() as f32,
-                                centre.y + door.y as f32,
-                            )),
-                            3.0 * zoom.max(1.0),
-                            Color32::from_rgb(0, 255, 136),
-                        );
-                    }
                 }
-
-                ui.add_space(4.0);
-                ui.label(format!(
-                    "{} × {} pixels  •  shown at {zoom:.1}×",
-                    entry.width, entry.height
-                ));
             }
-        } else {
-            ui.add_space(8.0);
-            ui.label("This vehicle sprite is empty or cannot be decoded.");
+
+            ui.add_space(4.0);
+            ui.label(format!(
+                "{} × {} pixels  •  shown at {zoom:.1}×",
+                sprite.width, sprite.height
+            ));
         }
     }
 

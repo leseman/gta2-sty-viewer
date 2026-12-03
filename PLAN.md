@@ -113,6 +113,9 @@ for this file.
 - [x] Show known turret sprite IDs and overlay turrets in vehicle previews.
 - [x] Toggle collision, wheel/window and door hitbox overlays.
 - [x] Mark walk-in (“bus”) doors with checkboxes.
+- [x] Parse `DELX`/`DELS` delta images and apply them to car sprites.
+- [x] Show delta IDs and typical uses; view delta-only or overlaid on the car.
+- [x] Apply the selected vehicle remap to delta previews.
 - [x] Missing `CARI`/`OBJI` sections are safe; `fstyle.sty` still works.
 
 ### Phase 6 — font metrics (done)

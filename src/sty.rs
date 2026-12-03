@@ -110,6 +110,9 @@ impl StySprite {
     }
 }
 
+/// Community labels for the six `SPRB` sprite categories.
+pub const SPRITE_CATEGORY_LABELS: [&str; 6] = ["car", "ped", "code_obj", "map_obj", "user", "font"];
+
 /// Which palette should be used to decode a sprite.
 ///
 /// Normal sprites use their own palette. Remapped sprites share one of the
@@ -724,6 +727,18 @@ impl StyFile {
             *count = u16::from_le_bytes([section.data[offset], section.data[offset + 1]]);
         }
         Some(counts)
+    }
+
+    /// The global `SPRX` index range used by one sprite category.
+    ///
+    /// Categories follow the `SPRB` order: car, ped, code object, map object,
+    /// user and font. An empty range means the category has no sprites.
+    pub fn sprite_category_range(&self, category: usize) -> Option<std::ops::Range<usize>> {
+        let bases = self.sprite_graphic_bases()?;
+        let counts = self.sprite_graphic_counts()?;
+        let base = bases.get(category).copied()? as usize;
+        let count = counts.get(category).copied()? as usize;
+        Some(base..base + count)
     }
 
     /// The variable-length car records of the `CARI` section.

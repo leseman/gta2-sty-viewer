@@ -28,11 +28,12 @@ The viewer can now:
 - filter tiles by their `SPEC` material, including ungrouped tiles and the
   community material names (`WATER`, `WOOD`, `METAL`, etc.), and see the
   material in the inspector;
-- filter city sprites by `CARI` car model or `OBJI` map-object type, and see
-  community car codenames, traffic ratings, model metadata, vehicle flags,
-  door positions, sprite ranges and shared remap palettes in the inspector;
+- filter sprites by their `SPRB` category (`car`, `ped`, `code_obj`,
+  `map_obj`, `user` or `font`);
 - browse vehicles in a dedicated tab with a scrollable model list, preview and
-  a scrollable inspector for all `CARI` properties;
+  a scrollable inspector for all `CARI` properties, including community car
+  codenames, traffic ratings, vehicle flags, door positions, sprite ranges and
+  shared remap palettes;
 - overlay vehicle turrets and hitboxes in the preview, and mark walk-in
   (“bus”) doors;
 - preview a selected sprite with its own palette or a shared car, ped,

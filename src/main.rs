@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use sty::{
     car_model_name, car_rating_name, car_turret, char_for_glyph, spec_material_name, PaletteData,
     SpritePalette, StyCarDoor, StyCarInfo, StyFile, StyObjectInfo, CAR_INFO_FLAGS,
-    CAR_INFO_FLAGS_2, SPEC_FIRST_GROUP, SPEC_GROUP_COUNT,
+    CAR_INFO_FLAGS_2, SPEC_FIRST_GROUP, SPEC_GROUP_COUNT, SPRITE_CATEGORY_LABELS,
 };
 
 const GLYPH_CELL: f32 = 84.0;
@@ -117,13 +117,11 @@ struct App {
     glyph_visibility: HashMap<(usize, usize), bool>,
     selected_sprite: usize,
     sprite_zoom: f32,
-    show_font_sprites: bool,
+    sprite_category_filter: Option<usize>,
     sprite_textures: HashMap<(usize, SpritePalette), TextureHandle>,
     sprite_palette: SpritePalette,
     car_infos: Vec<StyCarInfo>,
     object_infos: Vec<StyObjectInfo>,
-    sprite_car_filter: Option<u8>,
-    sprite_object_filter: Option<u8>,
     selected_vehicle: usize,
     vehicle_zoom: f32,
     vehicle_show_turret: bool,
@@ -168,13 +166,11 @@ impl App {
             glyph_visibility: HashMap::new(),
             selected_sprite: 0,
             sprite_zoom: 3.0,
-            show_font_sprites: false,
+            sprite_category_filter: None,
             sprite_textures: HashMap::new(),
             sprite_palette: SpritePalette::Own,
             car_infos: Vec::new(),
             object_infos: Vec::new(),
-            sprite_car_filter: None,
-            sprite_object_filter: None,
             selected_vehicle: 0,
             vehicle_zoom: 3.0,
             vehicle_show_turret: true,
@@ -229,8 +225,8 @@ impl App {
                 self.tile_groups.clear();
                 self.car_infos.clear();
                 self.object_infos.clear();
-                self.sprite_car_filter = None;
-                self.sprite_object_filter = None;
+                self.sprite_category_filter = None;
+
                 self.sprite_palette = SpritePalette::Own;
                 self.selected_vehicle = 0;
                 self.loaded_path = Some(path);
@@ -258,8 +254,8 @@ impl App {
                     .as_ref()
                     .map(|sty| sty.object_infos())
                     .unwrap_or_default();
-                self.sprite_car_filter = None;
-                self.sprite_object_filter = None;
+                self.sprite_category_filter = None;
+
                 self.sprite_palette = SpritePalette::Own;
                 self.selected_vehicle = 0;
                 remember_last_path(&path);
@@ -293,8 +289,8 @@ impl App {
                 self.tile_groups.clear();
                 self.car_infos.clear();
                 self.object_infos.clear();
-                self.sprite_car_filter = None;
-                self.sprite_object_filter = None;
+                self.sprite_category_filter = None;
+
                 self.sprite_palette = SpritePalette::Own;
                 self.selected_vehicle = 0;
                 self.loaded_path = Some(path);
@@ -354,11 +350,12 @@ impl App {
     }
 
     fn export_sprite_sheet(&mut self) {
-        let total = self.sprite_count(self.show_font_sprites);
+        let indices = self.visible_sprite_indices();
         let items = match (&self.sty, &self.palettes) {
-            (Some(sty), Some(palettes)) => (0..total)
+            (Some(sty), Some(palettes)) => indices
+                .iter()
                 .filter_map(|index| {
-                    let sprite = sty.parse_sprite(palettes, index)?;
+                    let sprite = sty.parse_sprite(palettes, *index)?;
                     sprite.has_visible_pixels().then_some((
                         sprite.width,
                         sprite.height,
@@ -374,12 +371,11 @@ impl App {
             return;
         }
 
-        let name = if self.show_font_sprites {
-            "all-sprites-sheet.png"
-        } else {
-            "sprites-sheet.png"
+        let name = match self.sprite_category_filter {
+            Some(category) => format!("{}-sprites-sheet.png", SPRITE_CATEGORY_LABELS[category]),
+            None => "all-sprites-sheet.png".to_string(),
         };
-        let Some(path) = save_png_dialog(name, "Export sprite sheet") else {
+        let Some(path) = save_png_dialog(&name, "Export sprite sheet") else {
             return;
         };
         let result = build_sheet(&items)
@@ -555,17 +551,16 @@ impl App {
         Some(texture)
     }
 
-    fn sprite_count(&self, include_fonts: bool) -> usize {
+    fn visible_sprite_indices(&self) -> Vec<usize> {
         let Some(sty) = &self.sty else {
-            return 0;
+            return Vec::new();
         };
-        let total = sty.sprite_index_count();
-        if include_fonts {
-            total
-        } else {
-            sty.sprite_graphic_bases()
-                .map(|bases| (bases[5] as usize).min(total))
-                .unwrap_or(total)
+        match self.sprite_category_filter {
+            Some(category) => sty
+                .sprite_category_range(category)
+                .map(|range| range.collect())
+                .unwrap_or_default(),
+            None => (0..sty.sprite_index_count()).collect(),
         }
     }
 
@@ -1034,8 +1029,11 @@ impl App {
             return;
         }
 
-        let total = self.sprite_count(self.show_font_sprites);
-        let font_sprites = self.sprite_count(false);
+        let total = self
+            .sty
+            .as_ref()
+            .map(|sty| sty.sprite_index_count())
+            .unwrap_or(0);
         if total == 0 {
             ui.heading("No sprites");
             ui.label("This file has no SPRX sprite table.");
@@ -1046,25 +1044,10 @@ impl App {
             self.selected_sprite = total - 1;
         }
 
-        let car_models = self
-            .car_infos
-            .iter()
-            .map(|info| info.model)
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
-            .collect::<Vec<_>>();
-        let object_types = self
-            .object_infos
-            .iter()
-            .map(|info| info.object_type)
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
-            .collect::<Vec<_>>();
-
         ui.horizontal(|ui| {
             ui.heading("Sprites");
             ui.label(format!(
-                "{font_sprites} non-font  •  {} total",
+                "{} total",
                 self.sty
                     .as_ref()
                     .map(|sty| sty.sprite_index_count())
@@ -1075,80 +1058,31 @@ impl App {
                 self.export_sprite_sheet();
             }
         });
+
+        let mut category_filter = self.sprite_category_filter;
         ui.horizontal(|ui| {
-            ui.checkbox(&mut self.show_font_sprites, "Include font sprites");
-            ui.separator();
-
-            let mut car_filter = self.sprite_car_filter;
-            if !car_models.is_empty() {
-                ui.label("Car model");
-                egui::ComboBox::from_id_salt("sprite-car-filter")
-                    .selected_text(match car_filter {
-                        Some(model) => car_model_label(model),
-                        None => "All cars".to_string(),
-                    })
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut car_filter, None, "All cars");
-                        for model in &car_models {
-                            ui.selectable_value(
-                                &mut car_filter,
-                                Some(*model),
-                                car_model_label(*model),
-                            );
-                        }
-                    });
-            }
-
-            let mut object_filter = self.sprite_object_filter;
-            if !object_types.is_empty() {
-                ui.label("Object type");
-                egui::ComboBox::from_id_salt("sprite-object-filter")
-                    .selected_text(match object_filter {
-                        Some(object_type) => format!("Type {object_type}"),
-                        None => "All objects".to_string(),
-                    })
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut object_filter, None, "All objects");
-                        for object_type in &object_types {
-                            ui.selectable_value(
-                                &mut object_filter,
-                                Some(*object_type),
-                                format!("Type {object_type}"),
-                            );
-                        }
-                    });
-            }
-
-            if car_filter.is_some() {
-                object_filter = None;
-            }
-            self.sprite_car_filter = car_filter;
-            self.sprite_object_filter = object_filter;
-
-            if self.sprite_car_filter.is_some() || self.sprite_object_filter.is_some() {
+            ui.label("Category");
+            egui::ComboBox::from_id_salt("sprite-category-filter")
+                .selected_text(match category_filter {
+                    Some(category) => SPRITE_CATEGORY_LABELS[category].to_string(),
+                    None => "All sprites".to_string(),
+                })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut category_filter, None, "All sprites");
+                    for (category, label) in SPRITE_CATEGORY_LABELS.iter().enumerate() {
+                        ui.selectable_value(&mut category_filter, Some(category), *label);
+                    }
+                });
+            if category_filter.is_some() {
                 ui.separator();
-                if ui.button("Clear model filter").clicked() {
-                    self.sprite_car_filter = None;
-                    self.sprite_object_filter = None;
+                if ui.button("Show all").clicked() {
+                    category_filter = None;
                 }
             }
         });
+        self.sprite_category_filter = category_filter;
 
-        let visible: Vec<usize> = match (self.sprite_car_filter, self.sprite_object_filter) {
-            (Some(model), _) => self
-                .sty
-                .as_ref()
-                .and_then(|sty| sty.car_sprite_index(model))
-                .into_iter()
-                .collect(),
-            (_, Some(object_type)) => self
-                .sty
-                .as_ref()
-                .and_then(|sty| sty.object_sprite_range(object_type))
-                .map(|(start, count)| (start..start + count).collect())
-                .unwrap_or_default(),
-            _ => (0..total).collect(),
-        };
+        let visible = self.visible_sprite_indices();
         if !visible.is_empty() && !visible.contains(&self.selected_sprite) {
             self.selected_sprite = visible[0];
         }
@@ -1158,7 +1092,7 @@ impl App {
         ui.add_space(4.0);
 
         if visible.is_empty() {
-            ui.label("No sprites match this model filter.");
+            ui.label("This category has no sprites.");
             return;
         }
 
@@ -3654,7 +3588,7 @@ mod ui_tests {
     }
 
     #[test]
-    fn sprite_model_filters_render_without_panicking() {
+    fn sprite_category_filters_render_without_panicking() {
         fn car_record(model: u8, raw_sprite: u8, remaps: &[u8]) -> Vec<u8> {
             let mut record = vec![
                 model,
@@ -3692,20 +3626,20 @@ mod ui_tests {
         app.object_infos = sty.object_infos();
         app.sty = Some(sty);
         app.selected_sprite = 0;
-        app.sprite_car_filter = Some(10);
+        app.sprite_category_filter = Some(5);
 
         let ctx = egui::Context::default();
         app.sprite_palette = SpritePalette::CarRemap(99);
         let _ = ctx.run(egui::RawInput::default(), |ctx| app.sprites_tab(ctx));
-        assert_eq!(app.selected_sprite, 0);
+        assert_eq!(app.selected_sprite, 1);
         assert_eq!(app.sprite_palette, SpritePalette::Own);
 
-        app.sprite_car_filter = None;
-        app.sprite_object_filter = Some(7);
+        app.sprite_category_filter = Some(3);
         let _ = ctx.run(egui::RawInput::default(), |ctx| app.sprites_tab(ctx));
-        assert_eq!(app.selected_sprite, 0);
+        assert_eq!(app.selected_sprite, 1);
 
         app.selected_vehicle = 0;
+        app.selected_sprite = 0;
         app.tab = Tab::Vehicles;
         let _ = ctx.run(egui::RawInput::default(), |ctx| app.vehicles_tab(ctx));
         assert_eq!(app.selected_sprite, 0);

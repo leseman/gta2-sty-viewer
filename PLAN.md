@@ -103,7 +103,7 @@ for this file.
 - [x] Parse variable-length `CARI` records and the game's cumulative sprite rule.
 - [x] Parse `OBJI` records and compute map-object sprite ranges.
 - [x] Link global sprites back to car models or object types.
-- [x] Filter the sprite grid by car model or object type.
+- [x] Filter the sprite grid by `SPRB` category (`car` through `font`).
 - [x] Show collision, rating, remap and door metadata in the sprite inspector.
 - [x] Show community car codenames and traffic-rating names.
 - [x] Show vehicle flags as read-only checkboxes with descriptions.

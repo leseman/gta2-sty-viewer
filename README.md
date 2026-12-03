@@ -33,7 +33,8 @@ The viewer can now:
   the virtual-to-physical mapping and the list of used physical palettes;
 - jump from a glyph, sprite or tile directly to its palette;
 - preview text with the original bitmap fonts, with font, scale, upper-case,
-  space-advance and checkerboard controls;
+  space-advance and checkerboard controls; by default it derives the space
+  advance and line height from the font’s own metric glyphs;
 - export font sheets, sprite sheets, individual glyphs and sprites, and
   palettes as PNG images;
 - hide empty glyph slots and handle one-glyph fonts or empty slots without
@@ -42,7 +43,7 @@ The viewer can now:
 
 Planned next:
 
-1. Add text alignment and multi-line spacing options.
+1. Add text alignment.
 2. Add BMP export and customizable sheet background colours.
 3. Add screenshots to the README.
 4. Polish keyboard navigation and the overall UI.

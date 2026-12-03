@@ -24,6 +24,11 @@ const TILES_PER_PAGE: usize = 16;
 const MAX_TILE_COUNT: usize = 992;
 const TILE_ID_COUNT: usize = 1024;
 
+/// The blank glyph whose sprite width is used as the space advance.
+pub const FONT_SPACE_GLYPH: usize = 77;
+/// The glyph whose sprite height is used as the line height.
+pub const FONT_LINE_HEIGHT_GLYPH: usize = 32;
+
 /// The first surface group stored in `SPEC`.
 pub const SPEC_FIRST_GROUP: u8 = 2;
 /// The number of surface groups stored in `SPEC` (groups 2 through 10).
@@ -686,6 +691,29 @@ impl StyFile {
         fonts
     }
 
+    /// The width and height recorded for one glyph of a font.
+    ///
+    /// These sizes come from `SPRX`, so they are available even for blank
+    /// glyph slots. The engine uses glyph 77 as the space advance and glyph
+    /// 32 (`A`) as the line height.
+    pub fn font_glyph_size(&self, font: usize, glyph: usize) -> Option<(u16, u16)> {
+        let index = self.font_glyph_sprite_index(font, glyph)?;
+        let entry = self.sprite_entry(index)?;
+        Some((entry.width, entry.height))
+    }
+
+    /// The fixed advance of a space, in unscaled font pixels.
+    pub fn font_space_advance(&self, font: usize) -> Option<f32> {
+        self.font_glyph_size(font, FONT_SPACE_GLYPH)
+            .map(|(width, _)| width as f32)
+    }
+
+    /// The height of a line of text, in unscaled font pixels.
+    pub fn font_line_height(&self, font: usize) -> Option<f32> {
+        self.font_glyph_size(font, FONT_LINE_HEIGHT_GLYPH)
+            .map(|(_, height)| height as f32)
+    }
+
     /// The `SPRX` entry of a global sprite index.
     pub fn sprite_entry(&self, index: usize) -> Option<SpriteEntry> {
         let sprx = self.section(b"SPRX")?;
@@ -1116,6 +1144,39 @@ mod tests {
         assert!(sty.object_infos().is_empty());
         assert_eq!(sty.object_sprite_range(0), None);
         assert_eq!(sty.object_type_for_sprite(0), None);
+    }
+
+    #[test]
+    fn reads_font_metrics_from_the_space_and_a_glyphs() {
+        let mut file = Vec::new();
+        file.extend_from_slice(b"GBST");
+        file.extend_from_slice(&700u16.to_le_bytes());
+
+        let mut sprb = Vec::new();
+        for count in [0u16, 0, 0, 0, 0, 78] {
+            sprb.extend_from_slice(&count.to_le_bytes());
+        }
+        push_section(&mut file, b"SPRB", &sprb);
+
+        let mut fonb = Vec::new();
+        fonb.extend_from_slice(&1u16.to_le_bytes());
+        fonb.extend_from_slice(&78u16.to_le_bytes());
+        push_section(&mut file, b"FONB", &fonb);
+
+        let mut sprx = vec![0u8; 78 * 8];
+        let space = sprite_table_entry(256, 13, 22);
+        sprx[FONT_SPACE_GLYPH * 8..FONT_SPACE_GLYPH * 8 + 8].copy_from_slice(&space);
+        let letter_a = sprite_table_entry(0, 17, 22);
+        sprx[FONT_LINE_HEIGHT_GLYPH * 8..FONT_LINE_HEIGHT_GLYPH * 8 + 8].copy_from_slice(&letter_a);
+        push_section(&mut file, b"SPRX", &sprx);
+
+        let sty = StyFile::parse(&file).unwrap();
+        assert_eq!(sty.font_glyph_size(0, 32), Some((17, 22)));
+        assert_eq!(sty.font_glyph_size(0, 77), Some((13, 22)));
+        assert_eq!(sty.font_space_advance(0), Some(13.0));
+        assert_eq!(sty.font_line_height(0), Some(22.0));
+        assert_eq!(sty.font_space_advance(1), None);
+        assert_eq!(sty.font_line_height(1), None);
     }
 
     #[test]

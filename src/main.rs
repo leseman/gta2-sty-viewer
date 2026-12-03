@@ -80,6 +80,14 @@ struct TextLine {
     height: f32,
 }
 
+struct TextLayoutOptions {
+    scale: f32,
+    uppercase: bool,
+    space_advance: f32,
+    line_spacing: f32,
+    fallback_size: f32,
+}
+
 struct App {
     path_field: String,
     loaded_path: Option<PathBuf>,
@@ -114,7 +122,9 @@ struct App {
     preview_text: String,
     text_scale: f32,
     text_uppercase: bool,
+    text_use_font_metrics: bool,
     text_space_advance: f32,
+    text_line_spacing: f32,
     text_checkerboard: bool,
 }
 
@@ -158,7 +168,9 @@ impl App {
             preview_text: "GTA2\nSTYLE VIEWER\n1234 !?.".to_string(),
             text_scale: 2.0,
             text_uppercase: true,
+            text_use_font_metrics: true,
             text_space_advance: 8.0,
+            text_line_spacing: 6.0,
             text_checkerboard: false,
         };
 
@@ -1975,6 +1987,15 @@ impl App {
             ui.checkbox(&mut self.text_checkerboard, "Checkerboard");
         });
 
+        let font_space_advance = self
+            .sty
+            .as_ref()
+            .and_then(|sty| sty.font_space_advance(self.selected_font));
+        let font_line_height = self
+            .sty
+            .as_ref()
+            .and_then(|sty| sty.font_line_height(self.selected_font));
+
         ui.horizontal(|ui| {
             ui.add(
                 egui::Slider::new(&mut self.text_scale, 1.0..=6.0)
@@ -1982,9 +2003,28 @@ impl App {
                     .fixed_decimals(1),
             );
             ui.separator();
-            ui.add(
+            ui.checkbox(&mut self.text_use_font_metrics, "Font metrics");
+            if self.text_use_font_metrics {
+                if let Some(advance) = font_space_advance {
+                    ui.label(format!("space {advance:.0} px (glyph 77)"));
+                }
+                if let Some(height) = font_line_height {
+                    ui.label(format!("line {height:.0} px (glyph 32)"));
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.add_enabled(
+                !self.text_use_font_metrics,
                 egui::Slider::new(&mut self.text_space_advance, 1.0..=32.0)
                     .text("Space advance")
+                    .fixed_decimals(1),
+            );
+            ui.separator();
+            ui.add_enabled(
+                !self.text_use_font_metrics,
+                egui::Slider::new(&mut self.text_line_spacing, 1.0..=64.0)
+                    .text("Line spacing")
                     .fixed_decimals(1),
             );
         });
@@ -1998,16 +2038,35 @@ impl App {
         ui.add_space(6.0);
 
         let font_index = self.selected_font;
+        let scale = self.text_scale;
+        let (space_advance, line_spacing, fallback_size) = if self.text_use_font_metrics {
+            (
+                font_space_advance.unwrap_or(self.text_space_advance),
+                font_line_height.unwrap_or(self.text_line_spacing),
+                font_line_height
+                    .map(|height| height * scale)
+                    .unwrap_or(14.0 * scale),
+            )
+        } else {
+            (
+                self.text_space_advance,
+                self.text_line_spacing,
+                14.0 * scale,
+            )
+        };
         let lines = self.layout_text(
             ui,
             font_index,
-            self.text_scale,
-            self.text_uppercase,
-            self.text_space_advance,
+            TextLayoutOptions {
+                scale,
+                uppercase: self.text_uppercase,
+                space_advance,
+                line_spacing,
+                fallback_size,
+            },
         );
         let content_width = lines.iter().map(|line| line.width).fold(0.0f32, f32::max);
-        let content_height = lines.iter().map(|line| line.height).sum::<f32>()
-            + lines.len().saturating_sub(1) as f32 * 6.0;
+        let content_height = lines.iter().map(|line| line.height).sum::<f32>();
 
         let padding = 16.0;
         let canvas_width = (content_width + padding * 2.0).max(ui.available_width());
@@ -2032,7 +2091,8 @@ impl App {
                             if let Some(texture) =
                                 self.ensure_glyph_texture(ui.ctx(), *font, *glyph)
                             {
-                                let image_rect = Rect::from_min_size(egui::pos2(x, y), *size);
+                                let piece_y = y + (line.height - size.y).max(0.0);
+                                let image_rect = Rect::from_min_size(egui::pos2(x, piece_y), *size);
                                 egui::Image::from_texture((texture.id(), *size))
                                     .texture_options(TextureOptions::NEAREST)
                                     .paint_at(ui, image_rect);
@@ -2045,8 +2105,9 @@ impl App {
                             font_id,
                             size,
                         } => {
+                            let piece_y = y + (line.height - size.y).max(0.0);
                             ui.painter().text(
-                                egui::pos2(x, y),
+                                egui::pos2(x, piece_y),
                                 egui::Align2::LEFT_TOP,
                                 text,
                                 font_id.clone(),
@@ -2056,23 +2117,22 @@ impl App {
                         }
                     }
                 }
-                y += line.height + 6.0;
+                y += line.height;
             }
         });
     }
 
-    fn layout_text(
-        &self,
-        ui: &egui::Ui,
-        font: usize,
-        scale: f32,
-        uppercase: bool,
-        space_advance: f32,
-    ) -> Vec<TextLine> {
+    fn layout_text(&self, ui: &egui::Ui, font: usize, options: TextLayoutOptions) -> Vec<TextLine> {
+        let TextLayoutOptions {
+            scale,
+            uppercase,
+            space_advance,
+            line_spacing,
+            fallback_size,
+        } = options;
         let Some(sty) = &self.sty else {
             return Vec::new();
         };
-        let fallback_size = 14.0 * scale;
         let fallback_font = egui::FontId::proportional(fallback_size);
         let mut lines = Vec::new();
 
@@ -2145,7 +2205,7 @@ impl App {
             lines.push(TextLine {
                 pieces,
                 width,
-                height: height.max(fallback_size),
+                height: height.max(fallback_size).max(line_spacing * scale),
             });
         }
 

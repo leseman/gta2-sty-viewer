@@ -106,6 +106,15 @@ for this file.
 - [x] Show collision, rating, remap and door metadata in the sprite inspector.
 - [x] Missing `CARI`/`OBJI` sections are safe; `fstyle.sty` still works.
 
+### Phase 6 — font metrics (done)
+
+- [x] Read the space advance from blank glyph 77.
+- [x] Read the line height from glyph 32 (`A`).
+- [x] Use font metrics by default in text preview, with manual override.
+- [x] Match the fallback font height to the bitmap-font line height.
+- [x] Draw pieces on a shared text baseline.
+- [x] Missing metric glyphs fall back safely to manual spacing.
+
 ## Data policy and `.gitignore`
 
 The following are ignored: `/data/`, `*.sty`, `*.gmp`, `*.scr`, `*.gxt`,

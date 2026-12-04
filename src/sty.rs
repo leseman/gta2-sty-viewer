@@ -132,6 +132,7 @@ impl StySprite {
             for &colour_index in &instruction.data {
                 let x = position % 256;
                 let y = position / 256;
+                position += 1;
                 if x >= self.width as usize || y >= self.height as usize {
                     continue;
                 }
@@ -1805,7 +1806,7 @@ mod tests {
         dels.extend_from_slice(&1u16.to_le_bytes()); // start at x=1
         dels.push(1);
         dels.push(1); // palette index 1
-        dels.extend_from_slice(&256u16.to_le_bytes()); // next line, x=2
+        dels.extend_from_slice(&255u16.to_le_bytes()); // next line, x=1
         dels.push(1);
         dels.push(1);
         push_section(&mut file, b"DELS", &dels);
@@ -1818,7 +1819,7 @@ mod tests {
         assert_eq!(deltas.len(), 1);
         assert_eq!(sty.car_delta_count(0), 1);
         assert_eq!(deltas[0].instructions.len(), 2);
-        assert_eq!(deltas[0].bounds(), Some((1, 0, 2, 2)));
+        assert_eq!(deltas[0].bounds(), Some((1, 0, 1, 2)));
         assert_eq!(car_delta_use(2), "front left dent");
 
         let base = sty

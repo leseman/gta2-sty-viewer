@@ -112,6 +112,9 @@ for this file.
 - [x] Move vehicle properties to a dedicated Vehicles tab.
 - [x] Add vertical scrolling to long inspector panels.
 - [x] Use left-aligned, full-width sidebar rows.
+- [x] Show CARI entry IDs.
+- [x] Support alphabetical vehicle lookup by typed letter.
+- [x] Use a multi-column overview.
 - [x] Show known turret sprite IDs and overlay turrets in vehicle previews.
 - [x] Toggle collision, wheel/window and door hitbox overlays.
 - [x] Mark walk-in (“bus”) doors with checkboxes.

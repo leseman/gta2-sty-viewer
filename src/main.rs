@@ -1783,6 +1783,9 @@ impl App {
             .num_columns(4)
             .spacing([10.0, 4.0])
             .show(ui, |ui| {
+                ui.label("Entry ID");
+                ui.monospace(self.selected_vehicle.to_string());
+
                 ui.label("Model ID");
                 ui.monospace(info.model.to_string());
 
@@ -3122,110 +3125,196 @@ impl App {
         ui.heading("File overview");
         ui.add_space(4.0);
 
-        egui::Grid::new("file-overview")
-            .num_columns(2)
-            .spacing([14.0, 5.0])
-            .show(ui, |ui| {
-                ui.label("Path");
-                ui.monospace(
-                    self.loaded_path
-                        .as_ref()
-                        .map(|path| path.display().to_string())
-                        .unwrap_or_default(),
-                );
-                ui.end_row();
-
-                ui.label("Version");
-                ui.monospace(format!("GBST v{}", sty.version));
-                ui.end_row();
-
-                ui.label("File size");
-                ui.monospace(format_bytes(self.file_size));
-                ui.end_row();
-
-                ui.label("Sections");
-                ui.monospace(sty.sections.len().to_string());
-                ui.end_row();
-
-                ui.label("Sprite entries");
-                ui.monospace(sty.sprite_index_count().to_string());
-                ui.end_row();
-
-                ui.label("Car models");
-                ui.monospace(self.car_infos.len().to_string());
-                ui.end_row();
-
-                ui.label("Object types");
-                ui.monospace(self.object_infos.len().to_string());
-                ui.end_row();
-
-                ui.label("Tiles");
-                ui.monospace(sty.tile_count().to_string());
-                ui.end_row();
-
-                ui.label("Fonts");
-                ui.monospace(sty.fonts().len().to_string());
-                ui.end_row();
-            });
-
-        ui.add_space(8.0);
-        ui.separator();
-        ui.heading("Sections");
-        ui.add_space(4.0);
-
-        egui::Grid::new("section-table")
-            .num_columns(2)
-            .striped(true)
-            .spacing([20.0, 4.0])
-            .show(ui, |ui| {
-                ui.strong("Type");
-                ui.strong("Size");
-                ui.end_row();
-                for section in &sty.sections {
-                    ui.monospace(section.name());
-                    ui.monospace(format_bytes(section.data.len()));
+        let overview_left = |ui: &mut egui::Ui| {
+            egui::Grid::new("file-overview-left")
+                .num_columns(2)
+                .spacing([14.0, 5.0])
+                .show(ui, |ui| {
+                    ui.label("Path");
+                    ui.monospace(
+                        self.loaded_path
+                            .as_ref()
+                            .map(|path| path.display().to_string())
+                            .unwrap_or_default(),
+                    );
                     ui.end_row();
-                }
+
+                    ui.label("Version");
+                    ui.monospace(format!("GBST v{}", sty.version));
+                    ui.end_row();
+
+                    ui.label("File size");
+                    ui.monospace(format_bytes(self.file_size));
+                    ui.end_row();
+
+                    ui.label("Sections");
+                    ui.monospace(sty.sections.len().to_string());
+                    ui.end_row();
+
+                    ui.label("Sprite entries");
+                    ui.monospace(sty.sprite_index_count().to_string());
+                    ui.end_row();
+
+                    ui.label("Car models");
+                    ui.monospace(self.car_infos.len().to_string());
+                    ui.end_row();
+                });
+        };
+        let overview_right = |ui: &mut egui::Ui| {
+            egui::Grid::new("file-overview-right")
+                .num_columns(2)
+                .spacing([14.0, 5.0])
+                .show(ui, |ui| {
+                    ui.label("Object types");
+                    ui.monospace(self.object_infos.len().to_string());
+                    ui.end_row();
+
+                    ui.label("Tiles");
+                    ui.monospace(sty.tile_count().to_string());
+                    ui.end_row();
+
+                    ui.label("Fonts");
+                    ui.monospace(sty.fonts().len().to_string());
+                    ui.end_row();
+                });
+        };
+
+        egui::Grid::new("overview-columns")
+            .num_columns(2)
+            .spacing([30.0, 18.0])
+            .show(ui, |ui| {
+                ui.vertical(overview_left);
+                ui.vertical(overview_right);
+                ui.end_row();
             });
 
         ui.add_space(8.0);
         ui.separator();
-        ui.heading("Sprite ranges");
-        ui.add_space(4.0);
+        let sections_left = |ui: &mut egui::Ui| {
+            ui.heading("Sections");
+            ui.add_space(4.0);
 
-        if let (Some(counts), Some(bases)) =
-            (sty.sprite_graphic_counts(), sty.sprite_graphic_bases())
-        {
-            let names = ["Car", "Ped", "Code object", "Map object", "User", "Font"];
-            egui::Grid::new("sprite-ranges")
-                .num_columns(3)
+            egui::Grid::new("section-table")
+                .num_columns(2)
                 .striped(true)
                 .spacing([20.0, 4.0])
                 .show(ui, |ui| {
-                    ui.strong("Category");
-                    ui.strong("Count");
-                    ui.strong("Base");
+                    ui.strong("Type");
+                    ui.strong("Size");
                     ui.end_row();
-                    for (index, name) in names.iter().enumerate() {
-                        ui.label(*name);
-                        ui.monospace(counts[index].to_string());
-                        ui.monospace(bases[index].to_string());
+                    for section in sty.sections.iter().take(sty.sections.len().div_ceil(2)) {
+                        ui.monospace(section.name());
+                        ui.monospace(format_bytes(section.data.len()));
                         ui.end_row();
                     }
                 });
-        } else {
-            ui.label("No SPRB sprite section.");
-        }
+        };
+        let sections_right = |ui: &mut egui::Ui| {
+            ui.heading("Sections (continued)");
+            ui.add_space(4.0);
+
+            egui::Grid::new("section-table-right")
+                .num_columns(2)
+                .striped(true)
+                .spacing([20.0, 4.0])
+                .show(ui, |ui| {
+                    ui.strong("Type");
+                    ui.strong("Size");
+                    ui.end_row();
+                    for section in sty.sections.iter().skip(sty.sections.len().div_ceil(2)) {
+                        ui.monospace(section.name());
+                        ui.monospace(format_bytes(section.data.len()));
+                        ui.end_row();
+                    }
+                });
+        };
+        egui::Grid::new("section-columns")
+            .num_columns(2)
+            .spacing([30.0, 18.0])
+            .show(ui, |ui| {
+                ui.vertical(sections_left);
+                ui.vertical(sections_right);
+                ui.end_row();
+            });
 
         ui.add_space(8.0);
         ui.separator();
-        ui.heading("Fonts");
-        ui.add_space(4.0);
+        let sprite_ranges_left = |ui: &mut egui::Ui| {
+            ui.heading("Sprite ranges");
+            ui.add_space(4.0);
 
-        let fonts = sty.fonts();
-        if fonts.is_empty() {
-            ui.label("No FONB font section.");
-        } else {
+            if let (Some(counts), Some(bases)) =
+                (sty.sprite_graphic_counts(), sty.sprite_graphic_bases())
+            {
+                let names = ["Car", "Ped", "Code object", "Map object", "User", "Font"];
+                egui::Grid::new("sprite-ranges")
+                    .num_columns(3)
+                    .striped(true)
+                    .spacing([20.0, 4.0])
+                    .show(ui, |ui| {
+                        ui.strong("Category");
+                        ui.strong("Count");
+                        ui.strong("Base");
+                        ui.end_row();
+                        for (index, name) in names.iter().take(3).enumerate() {
+                            ui.label(*name);
+                            ui.monospace(counts[index].to_string());
+                            ui.monospace(bases[index].to_string());
+                            ui.end_row();
+                        }
+                    });
+            } else {
+                ui.label("No SPRB sprite section.");
+            }
+        };
+        let sprite_ranges_right = |ui: &mut egui::Ui| {
+            ui.heading("Sprite ranges (continued)");
+            ui.add_space(4.0);
+
+            if let (Some(counts), Some(bases)) =
+                (sty.sprite_graphic_counts(), sty.sprite_graphic_bases())
+            {
+                let names = ["Car", "Ped", "Code object", "Map object", "User", "Font"];
+                egui::Grid::new("sprite-ranges-right")
+                    .num_columns(3)
+                    .striped(true)
+                    .spacing([20.0, 4.0])
+                    .show(ui, |ui| {
+                        ui.strong("Category");
+                        ui.strong("Count");
+                        ui.strong("Base");
+                        ui.end_row();
+                        for (index, name) in names.iter().skip(3).enumerate() {
+                            ui.label(*name);
+                            ui.monospace(counts[index + 3].to_string());
+                            ui.monospace(bases[index + 3].to_string());
+                            ui.end_row();
+                        }
+                    });
+            } else {
+                ui.label("No SPRB sprite section.");
+            }
+        };
+        egui::Grid::new("sprite-range-columns")
+            .num_columns(2)
+            .spacing([30.0, 18.0])
+            .show(ui, |ui| {
+                ui.vertical(sprite_ranges_left);
+                ui.vertical(sprite_ranges_right);
+                ui.end_row();
+            });
+
+        ui.add_space(8.0);
+        ui.separator();
+        let fonts_left = |ui: &mut egui::Ui| {
+            ui.heading("Fonts");
+            ui.add_space(4.0);
+
+            let fonts = sty.fonts();
+            if fonts.is_empty() {
+                ui.label("No FONB font section.");
+                return;
+            }
             egui::Grid::new("font-table")
                 .num_columns(3)
                 .striped(true)
@@ -3235,48 +3324,124 @@ impl App {
                     ui.strong("Base");
                     ui.strong("Glyph slots");
                     ui.end_row();
-                    for (index, font) in fonts.iter().enumerate() {
+                    for (index, font) in fonts.iter().take(fonts.len().div_ceil(2)).enumerate() {
                         ui.label(format!("Font {index}"));
                         ui.monospace(font.base.to_string());
                         ui.monospace(font.size.to_string());
                         ui.end_row();
                     }
                 });
-        }
+        };
+        let fonts_right = |ui: &mut egui::Ui| {
+            ui.heading("Fonts (continued)");
+            ui.add_space(4.0);
+
+            let fonts = sty.fonts();
+            if fonts.is_empty() {
+                return;
+            }
+            egui::Grid::new("font-table-right")
+                .num_columns(3)
+                .striped(true)
+                .spacing([20.0, 4.0])
+                .show(ui, |ui| {
+                    ui.strong("Font");
+                    ui.strong("Base");
+                    ui.strong("Glyph slots");
+                    ui.end_row();
+                    for (index, font) in fonts.iter().skip(fonts.len().div_ceil(2)).enumerate() {
+                        ui.label(format!("Font {}", index + fonts.len().div_ceil(2)));
+                        ui.monospace(font.base.to_string());
+                        ui.monospace(font.size.to_string());
+                        ui.end_row();
+                    }
+                });
+        };
+        egui::Grid::new("font-columns")
+            .num_columns(2)
+            .spacing([30.0, 18.0])
+            .show(ui, |ui| {
+                ui.vertical(fonts_left);
+                ui.vertical(fonts_right);
+                ui.end_row();
+            });
 
         ui.add_space(8.0);
         ui.separator();
-        ui.heading("Palettes");
-        ui.add_space(4.0);
+        let palettes_left = |ui: &mut egui::Ui| {
+            ui.heading("Palettes");
+            ui.add_space(4.0);
 
-        if let Some(palettes) = &self.palettes {
-            egui::Grid::new("palette-table")
-                .num_columns(3)
-                .spacing([20.0, 4.0])
-                .show(ui, |ui| {
-                    ui.label("PALB counts");
-                    ui.monospace(format!("{:?}", palettes.counts));
-                    ui.end_row();
+            if let Some(palettes) = &self.palettes {
+                egui::Grid::new("palette-table")
+                    .num_columns(2)
+                    .spacing([20.0, 4.0])
+                    .show(ui, |ui| {
+                        ui.label("PALB counts");
+                        ui.monospace(format!("{:?}", palettes.counts));
+                        ui.end_row();
 
-                    ui.label("Cumulative bases");
-                    ui.monospace(format!("{:?}", palettes.bases));
-                    ui.end_row();
+                        ui.label("Cumulative bases");
+                        ui.monospace(format!("{:?}", palettes.bases));
+                        ui.end_row();
+                    });
+            } else {
+                ui.label("No PALB/PALX/PPAL palette data.");
+            }
+        };
+        let palettes_right = |ui: &mut egui::Ui| {
+            ui.heading("Palettes (continued)");
+            ui.add_space(4.0);
 
-                    ui.label("PALX mappings");
-                    ui.monospace(palettes.phys_palette.len().to_string());
-                    ui.end_row();
+            if let Some(palettes) = &self.palettes {
+                egui::Grid::new("palette-table-right")
+                    .num_columns(2)
+                    .spacing([20.0, 4.0])
+                    .show(ui, |ui| {
+                        ui.label("PALX mappings");
+                        ui.monospace(palettes.phys_palette.len().to_string());
+                        ui.end_row();
 
-                    ui.label("PPAL size");
-                    ui.monospace(format_bytes(palettes.ppal.len()));
-                    ui.end_row();
-                });
-        } else {
-            ui.label("No PALB/PALX/PPAL palette data.");
-        }
+                        ui.label("PPAL size");
+                        ui.monospace(format_bytes(palettes.ppal.len()));
+                        ui.end_row();
+                    });
+            } else {
+                ui.label("No PALB/PALX/PPAL palette data.");
+            }
+        };
+        egui::Grid::new("palette-columns")
+            .num_columns(2)
+            .spacing([30.0, 18.0])
+            .show(ui, |ui| {
+                ui.vertical(palettes_left);
+                ui.vertical(palettes_right);
+                ui.end_row();
+            });
     }
     fn handle_keyboard(&mut self, ctx: &egui::Context) {
         if ctx.wants_keyboard_input() {
             return;
+        }
+
+        if self.tab == Tab::Vehicles {
+            let typed = ctx.input(|input| {
+                input
+                    .events
+                    .iter()
+                    .filter_map(|event| match event {
+                        egui::Event::Text(text) => Some(text.clone()),
+                        _ => None,
+                    })
+                    .collect::<String>()
+            });
+            if let Some(character) = typed
+                .chars()
+                .find(|character| character.is_alphanumeric() && !character.is_control())
+            {
+                self.jump_to_vehicle_letter(character);
+                return;
+            }
         }
 
         let input = ctx.input(|input| {
@@ -3324,6 +3489,23 @@ impl App {
 
         if left || right || up || down {
             self.navigate(left || up, right || down);
+        }
+    }
+
+    fn jump_to_vehicle_letter(&mut self, character: char) {
+        let target = character.to_lowercase().next().unwrap_or(character);
+        let best = self
+            .car_infos
+            .iter()
+            .enumerate()
+            .filter_map(|(index, info)| {
+                let label = car_model_name(info.model).unwrap_or("").to_lowercase();
+                label.starts_with(target).then_some((label, index))
+            })
+            .min_by_key(|(label, index)| (label.clone(), *index));
+
+        if let Some((_, index)) = best {
+            self.select_vehicle(index);
         }
     }
 

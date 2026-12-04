@@ -1689,23 +1689,28 @@ impl App {
         ui.heading(car_model_label(info.model));
         ui.add_space(4.0);
 
+        let vehicle_entry = sprite_index.and_then(|sprite_index| {
+            self.sty
+                .as_ref()
+                .and_then(|sty| sty.sprite_entry(sprite_index))
+        });
+
         egui::Grid::new("vehicle-metadata")
-            .num_columns(2)
+            .num_columns(4)
             .spacing([10.0, 4.0])
             .show(ui, |ui| {
                 ui.label("Model ID");
                 ui.monospace(info.model.to_string());
+
+                ui.label("Sprite size");
+                match vehicle_entry {
+                    Some(entry) => ui.monospace(format!("{} × {}", entry.width, entry.height)),
+                    None => ui.monospace("unknown"),
+                };
                 ui.end_row();
 
                 ui.label("Local sprite");
                 ui.monospace(info.sprite.to_string());
-                ui.end_row();
-
-                if let Some(sprite_index) = sprite_index {
-                    ui.label("Global sprite");
-                    ui.monospace(sprite_index.to_string());
-                    ui.end_row();
-                }
 
                 ui.label("Turret sprite");
                 match car_turret(info.model) {
@@ -1716,7 +1721,7 @@ impl App {
                             .and_then(|sty| sty.code_object_sprite_index(turret.object_id));
                         ui.monospace(match global {
                             Some(global) => {
-                                format!("code_obj/{}  (global {global})", turret.object_id)
+                                format!("code_obj/{} (global {global})", turret.object_id)
                             }
                             None => format!("code_obj/{}", turret.object_id),
                         });
@@ -1724,27 +1729,23 @@ impl App {
                     None => {
                         ui.monospace("none");
                     }
-                }
+                };
                 ui.end_row();
 
-                ui.label("Collision");
-                ui.monospace(format!(
-                    "{} × {}",
-                    info.collision_width, info.collision_height
-                ));
+                if let Some(sprite_index) = sprite_index {
+                    ui.label("Global sprite");
+                    ui.monospace(sprite_index.to_string());
+
+                    ui.label("Collision");
+                    ui.monospace(format!(
+                        "{} × {}",
+                        info.collision_width, info.collision_height
+                    ));
+                }
                 ui.end_row();
 
                 ui.label("Rating");
                 ui.monospace(car_rating_label(info.rating));
-                ui.end_row();
-
-                ui.label("Passengers");
-                ui.monospace(info.passengers.to_string());
-                ui.end_row();
-
-                ui.label("Wreck");
-                ui.monospace(info.wreck.to_string());
-                ui.end_row();
 
                 ui.label("Wheel offsets");
                 ui.monospace(format!(
@@ -1753,6 +1754,9 @@ impl App {
                 ));
                 ui.end_row();
 
+                ui.label("Passengers");
+                ui.monospace(info.passengers.to_string());
+
                 ui.label("Window offsets");
                 ui.monospace(format!(
                     "front {}, rear {}",
@@ -1760,21 +1764,23 @@ impl App {
                 ));
                 ui.end_row();
 
+                ui.label("Wreck");
+                ui.monospace(info.wreck.to_string());
+
                 if let Some(virtual_palette) = virtual_palette {
                     ui.label("Virtual palette");
                     ui.monospace(virtual_palette.to_string());
-                    ui.end_row();
                 }
+                ui.end_row();
 
                 if let Some((category, local_palette)) = palette_category {
                     ui.label("Palette category");
                     ui.monospace(format!("{category} {local_palette}"));
-                    ui.end_row();
-                }
 
-                if let Some(physical_palette) = physical_palette {
-                    ui.label("Physical palette");
-                    ui.monospace(physical_palette.to_string());
+                    if let Some(physical_palette) = physical_palette {
+                        ui.label("Physical palette");
+                        ui.monospace(physical_palette.to_string());
+                    }
                     ui.end_row();
                 }
             });
@@ -1798,19 +1804,6 @@ impl App {
         });
 
         ui.separator();
-        ui.horizontal(|ui| {
-            ui.label("Remaps");
-            ui.monospace(if info.remaps.is_empty() {
-                "none".to_string()
-            } else {
-                info.remaps
-                    .iter()
-                    .map(|remap| remap.to_string())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            });
-        });
-
         if let Some(palettes) = &self.palettes {
             ui.horizontal_wrapped(|ui| {
                 if let Some(sprite_index) = sprite_index {
@@ -1837,7 +1830,7 @@ impl App {
                     let colour = palette_preview_colour(palettes, virtual_palette);
                     let selected = sprite_palette == SpritePalette::CarRemap(remap);
                     let button = egui::Button::new(
-                        RichText::new(format!("Remap {remap}")).color(text_colour_for(colour)),
+                        RichText::new(remap.to_string()).color(text_colour_for(colour)),
                     )
                     .small()
                     .fill(colour)
@@ -1897,13 +1890,6 @@ impl App {
                 "Show the selected delta on the full vehicle. When off, show only the delta's changed pixels.",
             );
         });
-        match self.vehicle_delta {
-            Some(delta_id) => ui.label(format!(
-                "Selected delta {delta_id}: {}",
-                car_delta_use(delta_id)
-            )),
-            None => ui.label("Selected delta: none"),
-        };
 
         ui.separator();
         ui.label("Doors");
@@ -2238,10 +2224,6 @@ impl App {
             }
 
             ui.add_space(4.0);
-            ui.label(format!(
-                "{} × {} pixels  •  shown at {zoom:.1}×",
-                sprite.width, sprite.height
-            ));
         }
     }
 

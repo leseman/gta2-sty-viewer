@@ -8,7 +8,7 @@ publish = false
 
 [dependencies]
 eframe = "0.31"
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "bmp"] }
 rfd = "0.18"
 
 [profile.release]

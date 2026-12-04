@@ -44,21 +44,20 @@ The viewer can now:
   the virtual-to-physical mapping, palette category and the list of used
   physical palettes;
 - jump from a glyph, sprite or tile directly to its palette;
-- preview text with the original bitmap fonts, with font, scale, upper-case,
-  space-advance and checkerboard controls; by default it derives the space
-  advance and line height from the font’s own metric glyphs;
-- export font sheets, sprite sheets, individual glyphs and sprites, and
-  palettes as PNG images;
+- preview text with the original bitmap fonts, with font, scale, alignment,
+  upper-case, space-advance and checkerboard controls; by default it derives
+  the space advance and line height from the font’s own metric glyphs;
+- export font sheets and sprite sheets as PNG or BMP, with transparent, white,
+  black or magenta sheet backgrounds; export individual glyphs and sprites and
+  palettes as PNG;
 - hide empty glyph slots and handle one-glyph fonts or empty slots without
   failing;
 - open `fstyle.sty` normally even though it has no `TILE` section.
 
 Planned next:
 
-1. Add text alignment.
-2. Add BMP export and customizable sheet background colours.
-3. Add screenshots to the README.
-4. Polish keyboard navigation and the overall UI.
+1. Polish keyboard navigation and the overall UI.
+2. Add more export coverage where useful.
 
 ## Requirements
 

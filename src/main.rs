@@ -60,6 +60,80 @@ enum PaletteMode {
     Physical,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TextAlignment {
+    Left,
+    Centre,
+    Right,
+}
+
+impl TextAlignment {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Left => "Left",
+            Self::Centre => "Centre",
+            Self::Right => "Right",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExportFormat {
+    Png,
+    Bmp,
+}
+
+impl ExportFormat {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Png => "PNG",
+            Self::Bmp => "BMP",
+        }
+    }
+
+    fn extension(self) -> &'static str {
+        match self {
+            Self::Png => "png",
+            Self::Bmp => "bmp",
+        }
+    }
+
+    fn image_format(self) -> image::ImageFormat {
+        match self {
+            Self::Png => image::ImageFormat::Png,
+            Self::Bmp => image::ImageFormat::Bmp,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SheetBackground {
+    Transparent,
+    White,
+    Black,
+    Magenta,
+}
+
+impl SheetBackground {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Transparent => "Transparent",
+            Self::White => "White",
+            Self::Black => "Black",
+            Self::Magenta => "Magenta",
+        }
+    }
+
+    fn colour(self) -> Option<Color32> {
+        match self {
+            Self::Transparent => None,
+            Self::White => Some(Color32::WHITE),
+            Self::Black => Some(Color32::BLACK),
+            Self::Magenta => Some(Color32::from_rgb(255, 0, 255)),
+        }
+    }
+}
+
 enum TextPiece {
     Glyph {
         font: usize,
@@ -140,10 +214,13 @@ struct App {
     preview_text: String,
     text_scale: f32,
     text_uppercase: bool,
+    text_alignment: TextAlignment,
     text_use_font_metrics: bool,
     text_space_advance: f32,
     text_line_spacing: f32,
     text_checkerboard: bool,
+    export_format: ExportFormat,
+    sheet_background: SheetBackground,
 }
 
 impl App {
@@ -192,10 +269,13 @@ impl App {
             preview_text: "GTA2\nSTYLE VIEWER\n1234 !?.".to_string(),
             text_scale: 2.0,
             text_uppercase: true,
+            text_alignment: TextAlignment::Left,
             text_use_font_metrics: true,
             text_space_advance: 8.0,
             text_line_spacing: 6.0,
             text_checkerboard: false,
+            export_format: ExportFormat::Png,
+            sheet_background: SheetBackground::Transparent,
         };
 
         let restored = restore_last.then(restore_last_path).flatten();
@@ -351,13 +431,16 @@ impl App {
             return;
         }
 
-        let Some(path) = save_png_dialog(&format!("font-{font}-sheet.png"), "Export font sheet")
-        else {
+        let name = format!("font-{font}-sheet.{}", self.export_format.extension());
+        let Some(path) = save_image_dialog(&name, "Export font sheet", self.export_format) else {
             return;
         };
         let result = build_sheet(&items)
             .ok_or_else(|| "Could not build the font sheet.".to_string())
-            .and_then(|(width, height, pixels)| write_png(&path, width, height, pixels));
+            .and_then(|(width, height, mut pixels)| {
+                apply_sheet_background(&mut pixels, self.sheet_background, self.export_format);
+                write_image(&path, width, height, pixels, self.export_format)
+            });
         self.report_export(path, result);
     }
 
@@ -384,15 +467,22 @@ impl App {
         }
 
         let name = match self.sprite_category_filter {
-            Some(category) => format!("{}-sprites-sheet.png", SPRITE_CATEGORY_LABELS[category]),
-            None => "all-sprites-sheet.png".to_string(),
+            Some(category) => format!(
+                "{}-sprites-sheet.{}",
+                SPRITE_CATEGORY_LABELS[category],
+                self.export_format.extension()
+            ),
+            None => format!("all-sprites-sheet.{}", self.export_format.extension()),
         };
-        let Some(path) = save_png_dialog(&name, "Export sprite sheet") else {
+        let Some(path) = save_image_dialog(&name, "Export sprite sheet", self.export_format) else {
             return;
         };
         let result = build_sheet(&items)
             .ok_or_else(|| "Could not build the sprite sheet.".to_string())
-            .and_then(|(width, height, pixels)| write_png(&path, width, height, pixels));
+            .and_then(|(width, height, mut pixels)| {
+                apply_sheet_background(&mut pixels, self.sheet_background, self.export_format);
+                write_image(&path, width, height, pixels, self.export_format)
+            });
         self.report_export(path, result);
     }
 
@@ -786,6 +876,8 @@ impl App {
             ));
             ui.separator();
             ui.checkbox(&mut self.hide_empty, "Hide empty slots");
+            export_format_controls(ui, self);
+            ui.separator();
             if ui.button("Export font sheet…").clicked() {
                 self.export_font_sheet(font_index);
             }
@@ -1096,6 +1188,8 @@ impl App {
                     .map(|sty| sty.sprite_index_count())
                     .unwrap_or(0)
             ));
+            ui.separator();
+            export_format_controls(ui, self);
             ui.separator();
             if ui.button("Export sheet…").clicked() {
                 self.export_sprite_sheet();
@@ -1656,17 +1750,7 @@ impl App {
         });
 
         if let Some(index) = selected {
-            self.selected_vehicle = index;
-            self.sprite_palette = SpritePalette::Own;
-            self.vehicle_delta = None;
-            if let Some(info) = self.car_infos.get(index) {
-                let model = info.model;
-                self.selected_sprite = self
-                    .sty
-                    .as_ref()
-                    .and_then(|sty| sty.car_sprite_index(model))
-                    .unwrap_or(self.selected_sprite);
-            }
+            self.select_vehicle(index);
         }
     }
 
@@ -1958,6 +2042,24 @@ impl App {
                 self.tab = Tab::Sprites;
             }
         });
+    }
+
+    fn select_vehicle(&mut self, index: usize) {
+        if self.car_infos.is_empty() {
+            return;
+        }
+        let index = index.min(self.car_infos.len() - 1);
+        self.selected_vehicle = index;
+        self.sprite_palette = SpritePalette::Own;
+        self.vehicle_delta = None;
+        if let Some(info) = self.car_infos.get(index) {
+            let model = info.model;
+            self.selected_sprite = self
+                .sty
+                .as_ref()
+                .and_then(|sty| sty.car_sprite_index(model))
+                .unwrap_or(self.selected_sprite);
+        }
     }
 
     fn vehicle_metadata(&mut self) -> Option<VehicleMetadata> {
@@ -2766,6 +2868,16 @@ impl App {
                     }
                 });
             ui.separator();
+            ui.label("Alignment");
+            egui::ComboBox::from_id_salt("text-alignment")
+                .selected_text(self.text_alignment.label())
+                .width(85.0)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.text_alignment, TextAlignment::Left, "Left");
+                    ui.selectable_value(&mut self.text_alignment, TextAlignment::Centre, "Centre");
+                    ui.selectable_value(&mut self.text_alignment, TextAlignment::Right, "Right");
+                });
+            ui.separator();
             ui.checkbox(&mut self.text_uppercase, "Upper case");
             ui.checkbox(&mut self.text_checkerboard, "Checkerboard");
         });
@@ -2867,7 +2979,11 @@ impl App {
 
             let mut y = rect.top() + padding;
             for line in &lines {
-                let mut x = rect.left() + padding;
+                let mut x = match self.text_alignment {
+                    TextAlignment::Left => rect.left() + padding,
+                    TextAlignment::Centre => rect.center().x - line.width / 2.0,
+                    TextAlignment::Right => rect.right() - padding - line.width,
+                };
                 for piece in &line.pieces {
                     match piece {
                         TextPiece::Glyph { font, glyph, size } => {
@@ -3158,6 +3274,133 @@ impl App {
             ui.label("No PALB/PALX/PPAL palette data.");
         }
     }
+    fn handle_keyboard(&mut self, ctx: &egui::Context) {
+        if ctx.wants_keyboard_input() {
+            return;
+        }
+
+        let input = ctx.input(|input| {
+            (
+                input.key_pressed(egui::Key::ArrowLeft),
+                input.key_pressed(egui::Key::ArrowRight),
+                input.key_pressed(egui::Key::ArrowUp),
+                input.key_pressed(egui::Key::ArrowDown),
+                input.modifiers.command || input.modifiers.ctrl,
+            )
+        });
+        let (left, right, up, down, tab_modifier) = input;
+
+        if tab_modifier {
+            let tab = match ctx.input(|input| input.key_pressed(egui::Key::Num1)) {
+                true => Some(Tab::Fonts),
+                false => match ctx.input(|input| input.key_pressed(egui::Key::Num2)) {
+                    true => Some(Tab::Sprites),
+                    false => match ctx.input(|input| input.key_pressed(egui::Key::Num3)) {
+                        true => Some(Tab::Vehicles),
+                        false => match ctx.input(|input| input.key_pressed(egui::Key::Num4)) {
+                            true => Some(Tab::Tiles),
+                            false => match ctx.input(|input| input.key_pressed(egui::Key::Num5)) {
+                                true => Some(Tab::Palettes),
+                                false => {
+                                    match ctx.input(|input| input.key_pressed(egui::Key::Num6)) {
+                                        true => Some(Tab::Text),
+                                        false => match ctx
+                                            .input(|input| input.key_pressed(egui::Key::Num7))
+                                        {
+                                            true => Some(Tab::Overview),
+                                            false => None,
+                                        },
+                                    }
+                                }
+                            },
+                        },
+                    },
+                },
+            };
+            if let Some(tab) = tab {
+                self.tab = tab;
+            }
+        }
+
+        if left || right || up || down {
+            self.navigate(left || up, right || down);
+        }
+    }
+
+    fn navigate(&mut self, previous: bool, next: bool) {
+        if !previous && !next {
+            return;
+        }
+        let step: isize = if next { 1 } else { -1 };
+
+        match self.tab {
+            Tab::Fonts => {
+                let count = self.sty.as_ref().map(|sty| sty.fonts().len()).unwrap_or(0);
+                if count > 0 {
+                    self.selected_font =
+                        (self.selected_font as isize + step).rem_euclid(count as isize) as usize;
+                    self.selected_glyph = 0;
+                }
+            }
+            Tab::Sprites => {
+                let indices = self.visible_sprite_indices();
+                if indices.is_empty() {
+                    return;
+                }
+                let position = indices
+                    .iter()
+                    .position(|index| *index == self.selected_sprite)
+                    .unwrap_or(0);
+                let next_position =
+                    (position as isize + step).rem_euclid(indices.len() as isize) as usize;
+                self.selected_sprite = indices[next_position];
+                self.sprite_palette = SpritePalette::Own;
+            }
+            Tab::Vehicles => {
+                if self.car_infos.is_empty() {
+                    return;
+                }
+                let next_index = (self.selected_vehicle as isize + step)
+                    .rem_euclid(self.car_infos.len() as isize)
+                    as usize;
+                self.select_vehicle(next_index);
+            }
+            Tab::Tiles => {
+                let count = self.sty.as_ref().map(|sty| sty.tile_count()).unwrap_or(0);
+                if count > 0 {
+                    self.selected_tile =
+                        (self.selected_tile as isize + step).rem_euclid(count as isize) as usize;
+                    self.tile_group_filter = None;
+                }
+            }
+            Tab::Palettes => {
+                let Some(palettes) = &self.palettes else {
+                    return;
+                };
+                match self.palette_mode {
+                    PaletteMode::Virtual => {
+                        let count = palettes.phys_palette.len() as isize;
+                        if count == 0 {
+                            return;
+                        }
+                        self.selected_virtual_palette =
+                            (self.selected_virtual_palette as isize + step).rem_euclid(count)
+                                as u16;
+                    }
+                    PaletteMode::Physical => {
+                        let count = palettes.physical_palette_count() as isize;
+                        if count == 0 {
+                            return;
+                        }
+                        self.selected_physical_palette =
+                            (self.selected_physical_palette as isize + step).rem_euclid(count)
+                                as u16;
+                    }
+                }
+            }
+            Tab::Text | Tab::Overview => {}
+        }
+    }
 }
 
 impl eframe::App for App {
@@ -3173,6 +3416,7 @@ impl eframe::App for App {
             self.load_path(path);
         }
 
+        self.handle_keyboard(ctx);
         self.toolbar(ctx);
 
         match self.tab {
@@ -3194,6 +3438,36 @@ impl eframe::App for App {
 }
 
 const SPRITE_CATEGORIES: [&str; 6] = ["Car", "Ped", "Code object", "Map object", "User", "Font"];
+
+fn export_format_controls(ui: &mut egui::Ui, app: &mut App) {
+    ui.label("Format");
+    egui::ComboBox::from_id_salt("sheet-format")
+        .selected_text(app.export_format.label())
+        .width(70.0)
+        .show_ui(ui, |ui| {
+            ui.selectable_value(&mut app.export_format, ExportFormat::Png, "PNG");
+            ui.selectable_value(&mut app.export_format, ExportFormat::Bmp, "BMP");
+        });
+
+    ui.label("Background");
+    egui::ComboBox::from_id_salt("sheet-background")
+        .selected_text(app.sheet_background.label())
+        .width(105.0)
+        .show_ui(ui, |ui| {
+            ui.selectable_value(
+                &mut app.sheet_background,
+                SheetBackground::Transparent,
+                "Transparent",
+            );
+            ui.selectable_value(&mut app.sheet_background, SheetBackground::White, "White");
+            ui.selectable_value(&mut app.sheet_background, SheetBackground::Black, "Black");
+            ui.selectable_value(
+                &mut app.sheet_background,
+                SheetBackground::Magenta,
+                "Magenta",
+            );
+        });
+}
 
 fn tile_source_offset(index: usize) -> usize {
     let page = index / 16;
@@ -3415,24 +3689,60 @@ fn remember_last_path(path: &Path) {
 }
 
 fn save_png_dialog(default_name: &str, title: &str) -> Option<PathBuf> {
+    save_image_dialog(default_name, title, ExportFormat::Png)
+}
+
+fn save_image_dialog(default_name: &str, title: &str, format: ExportFormat) -> Option<PathBuf> {
+    let (description, extension) = match format {
+        ExportFormat::Png => ("PNG image", "png"),
+        ExportFormat::Bmp => ("BMP image", "bmp"),
+    };
     let path = rfd::FileDialog::new()
         .set_title(title)
-        .add_filter("PNG image", &["png"])
+        .add_filter(description, &[extension])
         .set_file_name(default_name)
         .save_file()?;
     Some(if path.extension().is_none() {
-        path.with_extension("png")
+        path.with_extension(extension)
     } else {
         path
     })
 }
 
 fn write_png(path: &Path, width: u32, height: u32, pixels: Vec<u8>) -> Result<(), String> {
+    write_image(path, width, height, pixels, ExportFormat::Png)
+}
+
+fn write_image(
+    path: &Path,
+    width: u32,
+    height: u32,
+    pixels: Vec<u8>,
+    format: ExportFormat,
+) -> Result<(), String> {
     let image = image::RgbaImage::from_raw(width, height, pixels)
         .ok_or_else(|| "invalid image buffer".to_string())?;
     image
-        .save_with_format(path, image::ImageFormat::Png)
+        .save_with_format(path, format.image_format())
         .map_err(|error| error.to_string())
+}
+
+fn apply_sheet_background(pixels: &mut [u8], background: SheetBackground, format: ExportFormat) {
+    let Some(colour) = background.colour() else {
+        return;
+    };
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        let alpha = pixel[3];
+        if format == ExportFormat::Bmp || alpha != 255 {
+            let alpha = f32::from(alpha) / 255.0;
+            for channel in 0..3 {
+                let source = f32::from(pixel[channel]) * alpha;
+                let background = f32::from(colour[channel]);
+                pixel[channel] = (source + background * (1.0 - alpha)).round() as u8;
+            }
+            pixel[3] = 255;
+        }
+    }
 }
 
 #[derive(Default)]
@@ -3660,6 +3970,39 @@ mod ui_tests {
         let bytes = std::fs::read(&path).unwrap();
         assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
         std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn writes_exported_bmp_files() {
+        let directory =
+            std::env::temp_dir().join(format!("sty-viewer-bmp-test-{}", std::process::id()));
+        let path = directory.join("export.bmp");
+        std::fs::create_dir_all(&directory).unwrap();
+
+        write_image(
+            &path,
+            2,
+            1,
+            vec![255, 0, 0, 255, 0, 255, 0, 255],
+            ExportFormat::Bmp,
+        )
+        .unwrap();
+
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(&bytes[..2], b"BM");
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn composites_sheet_backgrounds() {
+        let mut transparent = vec![10, 20, 30, 0, 200, 100, 50, 128];
+        apply_sheet_background(&mut transparent, SheetBackground::White, ExportFormat::Png);
+        assert_eq!(transparent[0..4], [255, 255, 255, 255]);
+        assert_eq!(transparent[4..8], [227, 177, 152, 255]);
+
+        let mut opaque = vec![10, 20, 30, 255];
+        apply_sheet_background(&mut opaque, SheetBackground::Black, ExportFormat::Bmp);
+        assert_eq!(opaque, [10, 20, 30, 255]);
     }
 
     #[test]

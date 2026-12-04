@@ -73,17 +73,18 @@ for this file.
 - [x] Text controls for font, scale, upper case, space advance and background.
 - [x] UI smoke test renders every tab with synthetic data.
 
-### Phase 3 — polish and publishing (in progress)
+### Phase 3 — polish and publishing (done)
 
 - [x] Native file browser and last-file persistence.
 - [x] PNG font-sheet and sprite-sheet export.
+- [x] BMP sheet export with transparent/white/black/magenta backgrounds.
 - [x] Individual glyph and sprite PNG export.
 - [x] Palette PNG export.
 - [x] Sprite-to-palette cross-linking.
-- [ ] BMP export and configurable sheet background.
-- [ ] README screenshots and usage examples.
+- [x] Text alignment.
+- [x] Keyboard navigation for tabs and browsing.
 - [x] CI: fmt, check, clippy, tests.
-- [x] GitHub publication: code-only, no game data, no built binaries.
+- [x] GitHub publication: public, code-only repository.
 
 ### Phase 4 — city-style tiles (done)
 

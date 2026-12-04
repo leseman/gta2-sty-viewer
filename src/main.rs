@@ -167,6 +167,7 @@ struct TextLayoutOptions {
 struct VehicleMetadata {
     info: StyCarInfo,
     sprite_index: Option<usize>,
+    recycled: bool,
     available_remaps: Vec<u8>,
     sprite_palette: SpritePalette,
     virtual_palette: Option<u16>,
@@ -1731,7 +1732,14 @@ impl App {
             self.selected_vehicle = self.car_infos.len() - 1;
         }
 
-        ui.label(format!("{} CARI records", self.car_infos.len()));
+        ui.label(format!(
+            "{} CARI records  •  {} recycled",
+            self.car_infos.len(),
+            self.sty
+                .as_ref()
+                .map(|sty| sty.recycled_car_models().len())
+                .unwrap_or(0)
+        ));
         ui.separator();
 
         let mut selected = None;
@@ -1761,14 +1769,13 @@ impl App {
         let VehicleMetadata {
             info,
             sprite_index,
+            recycled,
             available_remaps,
             sprite_palette,
             virtual_palette,
             palette_category,
             physical_palette,
         } = metadata;
-
-        self.sprite_palette = sprite_palette;
 
         ui.heading(car_model_label(info.model));
         ui.add_space(4.0);
@@ -1796,8 +1803,13 @@ impl App {
                 };
                 ui.end_row();
 
-                ui.label("Local sprite");
-                ui.monospace(info.sprite.to_string());
+                ui.label("Sprite ID");
+                match sprite_index {
+                    Some(sprite_index) => {
+                        ui.monospace(format!("car/{} (global {sprite_index})", info.sprite))
+                    }
+                    None => ui.monospace(format!("car/{}", info.sprite)),
+                };
 
                 ui.label("Turret sprite");
                 match car_turret(info.model) {
@@ -1819,9 +1831,9 @@ impl App {
                 };
                 ui.end_row();
 
-                if let Some(sprite_index) = sprite_index {
-                    ui.label("Global sprite");
-                    ui.monospace(sprite_index.to_string());
+                {
+                    ui.label("Recycled");
+                    ui.monospace(if recycled { "yes" } else { "no" });
 
                     ui.label("Collision");
                     ui.monospace(format!(
@@ -2033,15 +2045,11 @@ impl App {
 
         ui.separator();
         ui.horizontal(|ui| {
-            if let Some(sprite_index) = sprite_index {
-                if ui.button("Save PNG…").clicked() {
-                    self.export_sprite_png(sprite_index);
-                }
+            let _ = sprite_index;
+            if ui.button("Save PNG…").clicked() {
+                self.export_sprite_png(self.selected_sprite);
             }
             if ui.button("Show in Sprites").clicked() {
-                if let Some(sprite_index) = sprite_index {
-                    self.selected_sprite = sprite_index;
-                }
                 self.tab = Tab::Sprites;
             }
         });
@@ -2076,6 +2084,7 @@ impl App {
         let sty = self.sty.as_ref()?;
         let info = self.car_infos.get(self.selected_vehicle)?.clone();
         let sprite_index = sty.car_sprite_index(info.model);
+        let recycled = sty.is_car_recycled(info.model);
         let available_remaps = info.remaps.clone();
         let sprite_palette = match self.sprite_palette {
             SpritePalette::CarRemap(remap) if available_remaps.contains(&remap) => {
@@ -2103,6 +2112,7 @@ impl App {
         Some(VehicleMetadata {
             info,
             sprite_index,
+            recycled,
             available_remaps,
             sprite_palette,
             virtual_palette,
@@ -2128,6 +2138,7 @@ impl App {
         let VehicleMetadata {
             info,
             sprite_index,
+            recycled: _,
             available_remaps: _,
             sprite_palette,
             virtual_palette: _,

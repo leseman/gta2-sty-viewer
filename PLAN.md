@@ -113,6 +113,7 @@ for this file.
 - [x] Add vertical scrolling to long inspector panels.
 - [x] Use left-aligned, full-width sidebar rows.
 - [x] Show CARI entry IDs.
+- [x] Parse `RECY` and mark recyclable vehicles.
 - [x] Support alphabetical vehicle lookup by typed letter.
 - [x] Use a multi-column overview.
 - [x] Show known turret sprite IDs and overlay turrets in vehicle previews.

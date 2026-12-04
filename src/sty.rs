@@ -1146,6 +1146,27 @@ impl StyFile {
         }
     }
 
+    /// The car model IDs listed by the `RECY` recycling section.
+    ///
+    /// Entries are single bytes, expected in ascending order, and terminated
+    /// by `255`. A missing or malformed section returns the valid prefix.
+    pub fn recycled_car_models(&self) -> Vec<u8> {
+        let Some(section) = self.section(b"RECY") else {
+            return Vec::new();
+        };
+        section
+            .data
+            .iter()
+            .copied()
+            .take_while(|model| *model != 255)
+            .collect()
+    }
+
+    /// Whether a car model is listed for recycling.
+    pub fn is_car_recycled(&self, model: u8) -> bool {
+        self.recycled_car_models().contains(&model)
+    }
+
     /// The two-byte map-object records of the `OBJI` section.
     pub fn object_infos(&self) -> Vec<StyObjectInfo> {
         self.section(b"OBJI")

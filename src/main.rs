@@ -740,18 +740,13 @@ impl App {
         let mut selected = None;
         egui::ScrollArea::vertical().show(ui, |ui| {
             for (index, font) in fonts.iter().enumerate() {
-                let label = if font.size <= 2 {
-                    format!("Font {index}\n{} slot (placeholder)", font.size)
+                let selected_font = self.selected_font == index;
+                let secondary = if font.size <= 2 {
+                    format!("{} slot (placeholder)", font.size)
                 } else {
-                    format!("Font {index}\n{} glyph slots", font.size)
+                    format!("{} glyph slots", font.size)
                 };
-                if ui
-                    .add_sized(
-                        [ui.available_width(), 40.0],
-                        egui::SelectableLabel::new(self.selected_font == index, label),
-                    )
-                    .clicked()
-                {
+                if selectable_list_row(ui, selected_font, &format!("Font {index}"), &secondary) {
                     selected = Some(index);
                 }
             }
@@ -1648,14 +1643,13 @@ impl App {
         let mut selected = None;
         egui::ScrollArea::vertical().show(ui, |ui| {
             for (index, info) in self.car_infos.iter().enumerate() {
-                let label = format!("{}\nsprite {}", car_model_label(info.model), info.sprite);
-                if ui
-                    .add_sized(
-                        [ui.available_width(), 40.0],
-                        egui::SelectableLabel::new(self.selected_vehicle == index, label),
-                    )
-                    .clicked()
-                {
+                let selected_vehicle = self.selected_vehicle == index;
+                if selectable_list_row(
+                    ui,
+                    selected_vehicle,
+                    &car_model_label(info.model),
+                    &format!("sprite {}", info.sprite),
+                ) {
                     selected = Some(index);
                 }
             }
@@ -3269,6 +3263,48 @@ fn car_rating_label(rating: u8) -> String {
         Some(name) => format!("{name} ({rating})"),
         None => format!("Rating {rating}"),
     }
+}
+
+fn selectable_list_row(ui: &mut egui::Ui, selected: bool, primary: &str, secondary: &str) -> bool {
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 40.0), Sense::click());
+    let visuals = &ui.style().visuals;
+    let fill = if selected {
+        visuals.selection.bg_fill
+    } else if response.hovered() {
+        visuals.widgets.hovered.bg_fill
+    } else {
+        visuals.widgets.inactive.bg_fill
+    };
+    ui.painter()
+        .rect_filled(rect, visuals.menu_corner_radius, fill);
+
+    let text_colour = if selected {
+        visuals.selection.stroke.color
+    } else {
+        visuals.text_color()
+    };
+    let secondary_colour = if selected {
+        visuals.selection.stroke.color
+    } else {
+        visuals.weak_text_color()
+    };
+    ui.painter().text(
+        rect.left_top() + Vec2::new(8.0, 7.0),
+        egui::Align2::LEFT_TOP,
+        primary,
+        egui::FontId::proportional(14.0),
+        text_colour,
+    );
+    ui.painter().text(
+        rect.left_bottom() + Vec2::new(8.0, -7.0),
+        egui::Align2::LEFT_BOTTOM,
+        secondary,
+        egui::FontId::proportional(11.0),
+        secondary_colour,
+    );
+
+    response.clicked()
 }
 
 fn car_door_label(index: usize, door: &StyCarDoor) -> String {

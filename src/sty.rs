@@ -126,10 +126,10 @@ impl StySprite {
         delta: &StyCarDelta,
     ) -> Self {
         let colours = palettes.rgb_palette(virtual_palette);
+        let mut position = 0usize;
         for instruction in &delta.instructions {
-            for (position, &colour_index) in
-                (instruction.offset as usize..).zip(instruction.data.iter())
-            {
+            position += instruction.offset as usize;
+            for &colour_index in &instruction.data {
                 let x = position % 256;
                 let y = position / 256;
                 if x >= self.width as usize || y >= self.height as usize {
@@ -462,8 +462,10 @@ impl StyCarDelta {
         let mut max_y = 0;
         let mut any = false;
 
+        let mut position = 0usize;
         for instruction in &self.instructions {
-            for (position, _) in (instruction.offset as usize..).zip(instruction.data.iter()) {
+            position += instruction.offset as usize;
+            for _ in &instruction.data {
                 let x = position % 256;
                 let y = position / 256;
                 min_x = min_x.min(x);
@@ -471,6 +473,7 @@ impl StyCarDelta {
                 max_x = max_x.max(x);
                 max_y = max_y.max(y);
                 any = true;
+                position += 1;
             }
         }
 
@@ -1785,21 +1788,26 @@ mod tests {
         let mut sprg = vec![0u8; 512];
         sprg[0] = 1;
         sprg[1] = 2;
+        sprg[256] = 2;
+        sprg[257] = 2;
         push_section(&mut file, b"SPRG", &sprg);
 
-        push_section(&mut file, b"SPRX", &sprite_table_entry(0, 2, 1));
+        push_section(&mut file, b"SPRX", &sprite_table_entry(0, 2, 2));
 
         let mut delx = Vec::new();
         delx.extend_from_slice(&0u16.to_le_bytes());
         delx.push(1); // one delta
         delx.push(0);
-        delx.extend_from_slice(&4u16.to_le_bytes()); // four bytes in DELS
+        delx.extend_from_slice(&8u16.to_le_bytes()); // eight bytes in DELS
         push_section(&mut file, b"DELX", &delx);
 
         let mut dels = Vec::new();
         dels.extend_from_slice(&1u16.to_le_bytes()); // start at x=1
         dels.push(1);
         dels.push(1); // palette index 1
+        dels.extend_from_slice(&256u16.to_le_bytes()); // next line, x=2
+        dels.push(1);
+        dels.push(1);
         push_section(&mut file, b"DELS", &dels);
 
         push_section(&mut file, b"PALB", &[0u8; 16]);
@@ -1809,26 +1817,32 @@ mod tests {
         let deltas = sty.car_deltas(0);
         assert_eq!(deltas.len(), 1);
         assert_eq!(sty.car_delta_count(0), 1);
-        assert_eq!(deltas[0].instructions.len(), 1);
-        assert_eq!(deltas[0].bounds(), Some((1, 0, 1, 1)));
+        assert_eq!(deltas[0].instructions.len(), 2);
+        assert_eq!(deltas[0].bounds(), Some((1, 0, 2, 2)));
         assert_eq!(car_delta_use(2), "front left dent");
 
         let base = sty
             .parse_sprite_with_palette(&palettes, 0, SpritePalette::Own)
             .unwrap();
-        assert_eq!(base.pixels, [255, 0, 0, 255, 0, 255, 0, 255]);
+        assert_eq!(
+            base.pixels,
+            [255, 0, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255]
+        );
 
         let overlay = sty
             .parse_sprite_with_delta(&palettes, 0, SpritePalette::Own, 0, true)
             .unwrap();
         assert_eq!(overlay.width, 2);
-        assert_eq!(overlay.pixels, [255, 0, 0, 255, 255, 0, 0, 255]);
+        assert_eq!(
+            overlay.pixels,
+            [255, 0, 0, 255, 255, 0, 0, 255, 0, 255, 0, 255, 255, 0, 0, 255]
+        );
 
         let only = sty
             .parse_sprite_with_delta(&palettes, 0, SpritePalette::Own, 0, false)
             .unwrap();
-        assert_eq!((only.width, only.height), (1, 1));
-        assert_eq!(only.pixels, [255, 0, 0, 255]);
+        assert_eq!((only.width, only.height), (1, 2));
+        assert_eq!(only.pixels, [255, 0, 0, 255, 255, 0, 0, 255]);
     }
 
     #[test]

@@ -41,8 +41,13 @@ The viewer can now:
 - preview a selected sprite with its own palette or a shared car, ped,
   code-object or map-object remap palette, using colour-coded remap buttons;
 - browse virtual and physical palettes as 256-colour swatch grids, including
-  the virtual-to-physical mapping, palette category and the list of used
-  physical palettes;
+  the virtual-to-physical mapping and palette category;
+- click a palette swatch to inspect it and show its index, `rgba(...)` value and
+  hex colour below the grid;
+- browse every physical palette of the file (64 per 64 KiB page), colour-coded
+  with the average colour of the palette and marked when it is not referenced
+  by `PALX`;
+- see which sprites and virtual palettes use the selected physical palette;
 - jump from a glyph, sprite or tile directly to its palette;
 - preview text with the original bitmap fonts, with font, scale, alignment,
   upper-case, space-advance and checkerboard controls; by default it derives

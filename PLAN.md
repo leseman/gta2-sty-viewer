@@ -142,6 +142,20 @@ for this file.
 - [x] Colour remap buttons from the selected remap palette.
 - [x] Show palette category and local number in sprite/palette inspectors.
 
+### Phase 9 — palette inspector (done)
+
+- [x] Select a palette item by clicking its swatch and show index, `rgba(...)`
+      and hex colour below the browser.
+- [x] List every physical palette of the file (64 per 64 KiB page), colour-coded
+      with the average colour of the palette.
+- [x] Mark physical palettes that are not referenced by `PALX` (unused slots).
+- [x] List the sprites and the virtual palettes that use the selected physical
+      palette, grouped by `PALB` category.
+- [x] Investigate the fifth palette page: in the city styles the physical
+      palettes 256-275 carry real colours and are used by the code-object,
+      map-object, user and font remaps; the remaining slots are reserved and
+      black.
+
 ## Data policy and `.gitignore`
 
 The following are ignored: `/data/`, `*.sty`, `*.gmp`, `*.scr`, `*.gxt`,

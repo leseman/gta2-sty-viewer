@@ -189,6 +189,7 @@ struct ViewState {
     palette_mode: PaletteMode,
     selected_virtual_palette: u16,
     selected_physical_palette: u16,
+    selected_palette_item: Option<u8>,
 }
 
 struct App {
@@ -228,6 +229,7 @@ struct App {
     palette_mode: PaletteMode,
     selected_virtual_palette: u16,
     selected_physical_palette: u16,
+    selected_palette_item: Option<u8>,
     preview_text: String,
     text_scale: f32,
     text_uppercase: bool,
@@ -287,6 +289,7 @@ impl App {
             palette_mode: PaletteMode::Virtual,
             selected_virtual_palette: 0,
             selected_physical_palette: 0,
+            selected_palette_item: None,
             preview_text: "GTA2\nSTYLE VIEWER\n1234 !?.".to_string(),
             text_scale: 2.0,
             text_uppercase: true,
@@ -381,6 +384,7 @@ impl App {
                 self.selected_tile = 0;
                 self.selected_virtual_palette = 0;
                 self.selected_physical_palette = 0;
+                self.selected_palette_item = None;
                 self.glyph_textures.clear();
                 self.glyph_visibility.clear();
                 self.sprite_textures.clear();
@@ -2703,6 +2707,10 @@ impl App {
             return;
         }
 
+        let previous_mode = self.palette_mode;
+        let previous_virtual = self.selected_virtual_palette;
+        let previous_physical = self.selected_physical_palette;
+
         let mut mode = self.palette_mode;
         let mut virtual_selected = self
             .selected_virtual_palette
@@ -2745,7 +2753,7 @@ impl App {
                 }
             }
         });
-        ui.label("Hover a swatch for its RGB value. Index 0 is transparent in sprites.");
+        ui.label("Hover a swatch for its RGB value, or click it to inspect the colour below. Index 0 is transparent in sprites.");
         ui.add_space(4.0);
 
         let colours: Vec<[u8; 3]> = match mode {
@@ -2776,13 +2784,24 @@ impl App {
                             ui.end_row();
                         }
                         let (rect, response) =
-                            ui.allocate_exact_size(Vec2::splat(30.0), Sense::hover());
+                            ui.allocate_exact_size(Vec2::splat(30.0), Sense::click());
                         let color = Color32::from_rgb(colour[0], colour[1], colour[2]);
                         ui.painter().rect_filled(rect, 2.0, color);
                         ui.painter().rect_stroke(
                             rect,
                             2.0,
-                            Stroke::new(1.0_f32, Color32::from_gray(70)),
+                            Stroke::new(
+                                if self.selected_palette_item == Some(index as u8) {
+                                    2.0_f32
+                                } else {
+                                    1.0_f32
+                                },
+                                if self.selected_palette_item == Some(index as u8) {
+                                    Color32::LIGHT_BLUE
+                                } else {
+                                    Color32::from_gray(70)
+                                },
+                            ),
                             StrokeKind::Inside,
                         );
                         let brightness = colour[0] as u16 + colour[1] as u16 + colour[2] as u16;
@@ -2798,17 +2817,62 @@ impl App {
                             egui::FontId::monospace(8.0),
                             text_colour,
                         );
+                        let clicked = response.clicked();
                         response.on_hover_text(format!(
                             "#{index:03}  #{:02X}{:02X}{:02X}",
                             colour[0], colour[1], colour[2]
                         ));
+                        if clicked {
+                            self.selected_palette_item = Some(index as u8);
+                        }
                     }
                 });
         });
 
+        if previous_mode != mode
+            || previous_virtual != virtual_selected
+            || previous_physical != physical_selected
+        {
+            self.selected_palette_item = None;
+        }
         self.palette_mode = mode;
         self.selected_virtual_palette = virtual_selected;
         self.selected_physical_palette = physical_selected;
+
+        if let Some(item) = self.selected_palette_item {
+            let colour = colours.get(item as usize).copied().unwrap_or([0, 0, 0]);
+            ui.separator();
+            ui.strong("Selected palette item");
+            egui::Grid::new("selected-palette-item")
+                .num_columns(2)
+                .spacing([10.0, 4.0])
+                .show(ui, |ui| {
+                    ui.label("Palette");
+                    ui.monospace(match mode {
+                        PaletteMode::Virtual => format!("Virtual {virtual_selected}"),
+                        PaletteMode::Physical => format!("Physical {physical_selected}"),
+                    });
+                    ui.end_row();
+
+                    ui.label("Index");
+                    ui.monospace(item.to_string());
+                    ui.end_row();
+
+                    ui.label("Color");
+                    ui.monospace(format!(
+                        "rgba({}, {}, {}, 255)",
+                        colour[0], colour[1], colour[2]
+                    ));
+                    ui.end_row();
+
+                    ui.label("Hex");
+                    ui.monospace(format!(
+                        "#{:02x}{:02x}{:02x}{:02x}",
+                        colour[0], colour[1], colour[2], 255
+                    ));
+                    ui.end_row();
+                });
+        }
 
         if export_requested {
             self.export_palette_png();
@@ -2853,31 +2917,101 @@ impl App {
         used.sort_unstable();
         used.dedup();
 
+        let physical_count = palettes.physical_palette_count();
+        let pages = physical_count.div_ceil(64);
+
         ui.add_space(6.0);
         ui.separator();
-        ui.heading("Used physical palettes");
-        ui.label(format!("{} distinct palettes", used.len()));
+        ui.heading("Palette usage");
+        let current_physical = if self.palette_mode == PaletteMode::Physical {
+            Some(self.selected_physical_palette)
+        } else {
+            palettes.physical_palette(self.selected_virtual_palette)
+        };
+        match current_physical {
+            Some(physical) => {
+                ui.strong(format!("Palette ID: {physical}"));
+                let usage = palettes.virtual_palettes_using_physical(physical);
+                if usage.is_empty() {
+                    ui.label("No virtual palette maps to this physical palette.");
+                } else {
+                    ui.label("Used by:");
+                    for (category, ids) in usage {
+                        ui.indent(category, |ui| {
+                            ui.label(format!("{category}: {}", ranges_text(&ids)));
+                        });
+                    }
+                    ui.small("Sprite numbers are global sprite indices; the other categories use their own local numbers.");
+                }
+            }
+            None => {
+                ui.label("The selected virtual palette is not mapped.");
+            }
+        }
+
+        ui.add_space(6.0);
+        ui.separator();
+        ui.heading("Physical palettes");
+        ui.label(format!(
+            "{physical_count} palettes in {pages} page(s) of 64; {} are referenced by PALX.",
+            used.len()
+        ));
+        ui.label("Button colour is the average of the palette colours.");
         ui.add_space(4.0);
 
         let mut clicked = None;
-        ui.horizontal_wrapped(|ui| {
-            for physical in used {
-                if ui
-                    .selectable_label(
-                        self.palette_mode == PaletteMode::Physical
-                            && self.selected_physical_palette == physical,
-                        physical.to_string(),
-                    )
-                    .clicked()
-                {
-                    clicked = Some(physical);
+        for page in 0..pages {
+            let start = page * 64;
+            let end = (start + 64).min(physical_count);
+            ui.label(RichText::new(format!("Page {page}")).strong());
+            ui.horizontal_wrapped(|ui| {
+                for physical in start..end {
+                    let physical = physical as u16;
+                    let average = physical_palette_average_colour(palettes, physical);
+                    let selected = self.palette_mode == PaletteMode::Physical
+                        && self.selected_physical_palette == physical;
+                    let referenced = palettes.physical_palette_is_used(physical);
+                    let text = if referenced {
+                        RichText::new(physical.to_string())
+                            .color(text_colour_for(average))
+                            .monospace()
+                    } else {
+                        RichText::new(physical.to_string())
+                            .color(Color32::GRAY)
+                            .monospace()
+                    };
+                    let button = egui::Button::new(text)
+                        .small()
+                        .fill(average)
+                        .stroke(if selected {
+                            Stroke::new(2.0_f32, Color32::LIGHT_BLUE)
+                        } else {
+                            Stroke::NONE
+                        });
+                    let response = ui.add(button);
+                    let was_clicked = response.clicked();
+                    response.on_hover_text(format!(
+                        "Physical palette {physical} (page {page})\nAverage colour: #{:02x}{:02x}{:02x}\n{}",
+                        average.r(),
+                        average.g(),
+                        average.b(),
+                        if referenced {
+                            "Referenced by PALX"
+                        } else {
+                            "Not referenced by PALX (unused slot)"
+                        }
+                    ));
+                    if was_clicked {
+                        clicked = Some(physical);
+                    }
                 }
-            }
-        });
+            });
+        }
 
         if let Some(physical) = clicked {
             self.palette_mode = PaletteMode::Physical;
             self.selected_physical_palette = physical;
+            self.selected_palette_item = None;
         }
 
         ui.add_space(6.0);
@@ -3497,6 +3631,7 @@ impl App {
             palette_mode: self.palette_mode,
             selected_virtual_palette: self.selected_virtual_palette,
             selected_physical_palette: self.selected_physical_palette,
+            selected_palette_item: self.selected_palette_item,
         }
     }
 
@@ -3513,6 +3648,7 @@ impl App {
         self.palette_mode = state.palette_mode;
         self.selected_virtual_palette = state.selected_virtual_palette;
         self.selected_physical_palette = state.selected_physical_palette;
+        self.selected_palette_item = state.selected_palette_item;
         if self.tab == Tab::Vehicles {
             self.vehicle_scroll_to_selected = true;
         }
@@ -3791,18 +3927,71 @@ fn tile_source_offset(index: usize) -> usize {
     page * 65536 + (in_page / 4) * 64 * 256 + (in_page % 4) * 64
 }
 
+/// Integer types that can be listed as ranges in the UI.
+trait RangeValue: Copy {
+    fn to_u64(self) -> u64;
+}
+
+impl RangeValue for u16 {
+    fn to_u64(self) -> u64 {
+        u64::from(self)
+    }
+}
+
+impl RangeValue for usize {
+    fn to_u64(self) -> u64 {
+        self as u64
+    }
+}
+
+fn ranges_text<T: RangeValue>(values: &[T]) -> String {
+    if values.is_empty() {
+        return "none".to_string();
+    }
+
+    let values: Vec<u64> = values.iter().map(|value| value.to_u64()).collect();
+    let mut ranges = Vec::new();
+    let mut start = values[0];
+    let mut previous = values[0];
+    for &value in &values[1..] {
+        if value == previous + 1 {
+            previous = value;
+            continue;
+        }
+        if start == previous {
+            ranges.push(start.to_string());
+        } else {
+            ranges.push(format!("{start}-{previous}"));
+        }
+        start = value;
+        previous = value;
+    }
+    if start == previous {
+        ranges.push(start.to_string());
+    } else {
+        ranges.push(format!("{start}-{previous}"));
+    }
+    ranges.join(", ")
+}
+
 fn palette_preview_colour(palettes: &PaletteData, virtual_palette: u16) -> Color32 {
-    let colours = palettes.rgb_palette(virtual_palette);
-    let (red, green, blue, count) = colours
-        .iter()
-        .skip(1) // palette index 0 is transparent
-        .fold((0_u32, 0_u32, 0_u32, 0_u32), |mut total, colour| {
-            total.0 += u32::from(colour[0]);
-            total.1 += u32::from(colour[1]);
-            total.2 += u32::from(colour[2]);
-            total.3 += 1;
-            total
-        });
+    // Palette index 0 is transparent and is left out of the average.
+    average_palette_colour(palettes.rgb_palette(virtual_palette).into_iter().skip(1))
+}
+
+/// Average colour of a palette.
+fn average_palette_colour(colours: impl Iterator<Item = [u8; 3]>) -> Color32 {
+    let (red, green, blue, count) = colours.fold(
+        (0_u32, 0_u32, 0_u32, 0_u32),
+        |(red, green, blue, count), colour| {
+            (
+                red + u32::from(colour[0]),
+                green + u32::from(colour[1]),
+                blue + u32::from(colour[2]),
+                count + 1,
+            )
+        },
+    );
     if count == 0 {
         return Color32::GRAY;
     }
@@ -3811,6 +4000,12 @@ fn palette_preview_colour(palettes: &PaletteData, virtual_palette: u16) -> Color
         (green / count) as u8,
         (blue / count) as u8,
     )
+}
+
+/// Average colour of a physical palette, used as the button background.
+fn physical_palette_average_colour(palettes: &PaletteData, physical: u16) -> Color32 {
+    // Palette index 0 is transparent and is left out of the average.
+    average_palette_colour((1..256).map(|index| palettes.colour(physical, index)))
 }
 
 fn text_colour_for(background: Color32) -> Color32 {

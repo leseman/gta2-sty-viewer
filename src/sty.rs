@@ -195,6 +195,18 @@ pub enum SpritePalette {
     MapObjectRemap(u8),
 }
 
+/// The `PALB` palette categories, in file order.
+pub const PALETTE_CATEGORY_NAMES: [&str; 8] = [
+    "Tile",
+    "Sprite",
+    "Car remap",
+    "Ped remap",
+    "Code-object remap",
+    "Map-object remap",
+    "User remap",
+    "Font remap",
+];
+
 /// Palette lookup data extracted from `PALB`, `PALX` and `PPAL`.
 #[derive(Debug, Clone)]
 pub struct PaletteData {
@@ -271,26 +283,18 @@ impl PaletteData {
 
     /// The category and local palette number of a virtual palette.
     ///
-    /// The labels follow the `PALB` category order. Categories beyond the
-    /// documented remap groups are shown with their file index.
+    /// The labels follow the `PALB` category order: tiles, sprites and the
+    /// car, ped, code-object, map-object, user and font remap groups.
     pub fn palette_category(&self, virtual_palette: u16) -> Option<(&'static str, u16)> {
-        const NAMES: [&str; 8] = [
-            "Tile",
-            "Sprite",
-            "Car remap",
-            "Ped remap",
-            "Code-object remap",
-            "Map-object remap",
-            "Palette category 7",
-            "Palette category 8",
-        ];
-
         let mut start = 0u32;
         for (index, count) in self.counts.iter().enumerate() {
             let end = start + u32::from(*count);
             let virtual_palette = u32::from(virtual_palette);
             if virtual_palette >= start && virtual_palette < end {
-                return Some((NAMES[index], (virtual_palette - start) as u16));
+                return Some((
+                    PALETTE_CATEGORY_NAMES[index],
+                    (virtual_palette - start) as u16,
+                ));
             }
             start = end;
         }
@@ -300,6 +304,31 @@ impl PaletteData {
     /// The virtual palette used by a sprite index.
     pub fn sprite_virtual_palette(&self, index: usize) -> u16 {
         self.sprite_base().wrapping_add(index as u16)
+    }
+
+    /// Virtual palette numbers that map to `physical`, grouped by `PALB`
+    /// category.
+    ///
+    /// The numbers are relative to their category, so the `Sprite` category
+    /// lists global sprite indices, the `Tile` category lists tile indices and
+    /// the remap categories list remap indices.
+    pub fn virtual_palettes_using_physical(&self, physical: u16) -> Vec<(&'static str, Vec<u16>)> {
+        let mut usage = Vec::new();
+        for (category, count) in self.counts.iter().enumerate() {
+            let base = self.bases[category];
+            let ids: Vec<u16> = (0..*count)
+                .filter(|local| self.physical_palette(base.wrapping_add(*local)) == Some(physical))
+                .collect();
+            if !ids.is_empty() {
+                usage.push((PALETTE_CATEGORY_NAMES[category], ids));
+            }
+        }
+        usage
+    }
+
+    /// Whether any virtual palette refers to `physical`.
+    pub fn physical_palette_is_used(&self, physical: u16) -> bool {
+        self.phys_palette.contains(&physical)
     }
 
     /// Number of physical palettes in `PPAL` (64 palettes per 64 KiB page).
@@ -1530,6 +1559,75 @@ mod tests {
             0,
             0,
         ]
+    }
+
+    /// A synthetic style with one page of physical palettes, one tile
+    /// palette, four sprite palettes and two car-remap palettes.
+    fn palette_sty() -> Vec<u8> {
+        let mut file = Vec::new();
+        file.extend_from_slice(b"GBST");
+        file.extend_from_slice(&700u16.to_le_bytes());
+
+        // One page of 64 physical palettes; colour 1 of palette 3 is red.
+        let mut ppal = vec![0u8; 65536];
+        let offset = 3 * 4 + 256;
+        ppal[offset] = 0; // B
+        ppal[offset + 1] = 0; // G
+        ppal[offset + 2] = 255; // R
+        ppal[offset + 3] = 255; // A
+        push_section(&mut file, b"PPAL", &ppal);
+
+        // Four sprites in total.
+        let mut sprb = Vec::new();
+        for count in [2u16, 2, 0, 0, 0, 0] {
+            sprb.extend_from_slice(&count.to_le_bytes());
+        }
+        push_section(&mut file, b"SPRB", &sprb);
+
+        // One tile palette, four sprite palettes and two car-remap palettes.
+        let mut palb = Vec::new();
+        for count in [1u16, 4, 2, 0, 0, 0, 0, 0] {
+            palb.extend_from_slice(&count.to_le_bytes());
+        }
+        push_section(&mut file, b"PALB", &palb);
+
+        // Virtual palettes: tile -> 3, sprites -> 3, 3, 4, 3, remaps -> 3, 3.
+        let mut palx = Vec::new();
+        for physical in [3u16, 3, 3, 4, 3, 3, 3] {
+            palx.extend_from_slice(&physical.to_le_bytes());
+        }
+        push_section(&mut file, b"PALX", &palx);
+
+        file
+    }
+
+    #[test]
+    fn finds_the_sprites_and_virtual_palettes_that_use_a_physical_palette() {
+        let sty = StyFile::parse(&palette_sty()).expect("synthetic STY should parse");
+        let palettes = sty.extract_palette_data().unwrap();
+
+        assert_eq!(palettes.physical_palette_count(), 64);
+
+        assert!(palettes.physical_palette_is_used(3));
+        assert!(palettes.physical_palette_is_used(4));
+        assert!(!palettes.physical_palette_is_used(9));
+
+        assert_eq!(
+            palettes.virtual_palettes_using_physical(3),
+            vec![
+                ("Tile", vec![0]),
+                ("Sprite", vec![0, 1, 3]),
+                ("Car remap", vec![0, 1]),
+            ]
+        );
+        assert_eq!(
+            palettes.virtual_palettes_using_physical(4),
+            vec![("Sprite", vec![2])]
+        );
+        assert_eq!(palettes.virtual_palettes_using_physical(9), Vec::new());
+
+        assert_eq!(palettes.colour(3, 1), [255, 0, 0]);
+        assert_eq!(palettes.rgb_palette(1)[1], [255, 0, 0]);
     }
 
     fn synthetic_sty() -> Vec<u8> {

@@ -2774,6 +2774,16 @@ impl App {
             }
         });
 
+        if previous_mode != mode
+            || previous_virtual != virtual_selected
+            || previous_physical != physical_selected
+        {
+            self.selected_palette_item = None;
+        }
+        self.palette_mode = mode;
+        self.selected_virtual_palette = virtual_selected;
+        self.selected_physical_palette = physical_selected;
+
         egui::ScrollArea::vertical().show(ui, |ui| {
             egui::Grid::new("palette-swatches")
                 .num_columns(16)
@@ -2827,52 +2837,42 @@ impl App {
                         }
                     }
                 });
-        });
 
-        if previous_mode != mode
-            || previous_virtual != virtual_selected
-            || previous_physical != physical_selected
-        {
-            self.selected_palette_item = None;
-        }
-        self.palette_mode = mode;
-        self.selected_virtual_palette = virtual_selected;
-        self.selected_physical_palette = physical_selected;
-
-        if let Some(item) = self.selected_palette_item {
-            let colour = colours.get(item as usize).copied().unwrap_or([0, 0, 0]);
-            ui.separator();
-            ui.strong("Selected palette item");
-            egui::Grid::new("selected-palette-item")
-                .num_columns(2)
-                .spacing([10.0, 4.0])
-                .show(ui, |ui| {
-                    ui.label("Palette");
-                    ui.monospace(match mode {
-                        PaletteMode::Virtual => format!("Virtual {virtual_selected}"),
-                        PaletteMode::Physical => format!("Physical {physical_selected}"),
+            if let Some(item) = self.selected_palette_item {
+                let colour = colours.get(item as usize).copied().unwrap_or([0, 0, 0]);
+                ui.add_space(6.0);
+                ui.separator();
+                ui.strong("Selected palette item");
+                ui.add_space(2.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Index");
+                        ui.monospace(item.to_string());
                     });
-                    ui.end_row();
-
-                    ui.label("Index");
-                    ui.monospace(item.to_string());
-                    ui.end_row();
-
-                    ui.label("Color");
-                    ui.monospace(format!(
-                        "rgba({}, {}, {}, 255)",
-                        colour[0], colour[1], colour[2]
-                    ));
-                    ui.end_row();
-
-                    ui.label("Hex");
-                    ui.monospace(format!(
-                        "#{:02x}{:02x}{:02x}{:02x}",
-                        colour[0], colour[1], colour[2], 255
-                    ));
-                    ui.end_row();
+                    ui.horizontal(|ui| {
+                        ui.label("Color");
+                        ui.monospace(format!(
+                            "rgba({}, {}, {}, 255)",
+                            colour[0], colour[1], colour[2]
+                        ));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Hex");
+                        ui.monospace(format!(
+                            "#{:02x}{:02x}{:02x}{:02x}",
+                            colour[0], colour[1], colour[2], 255
+                        ));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Palette");
+                        ui.monospace(match mode {
+                            PaletteMode::Virtual => format!("Virtual {virtual_selected}"),
+                            PaletteMode::Physical => format!("Physical {physical_selected}"),
+                        });
+                    });
                 });
-        }
+            }
+        });
 
         if export_requested {
             self.export_palette_png();

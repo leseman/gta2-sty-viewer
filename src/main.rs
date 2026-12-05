@@ -175,6 +175,22 @@ struct VehicleMetadata {
     physical_palette: Option<u16>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ViewState {
+    tab: Tab,
+    selected_font: usize,
+    selected_glyph: usize,
+    selected_sprite: usize,
+    sprite_category_filter: Option<usize>,
+    selected_vehicle: usize,
+    vehicle_delta: Option<usize>,
+    selected_tile: usize,
+    tile_group_filter: Option<u8>,
+    palette_mode: PaletteMode,
+    selected_virtual_palette: u16,
+    selected_physical_palette: u16,
+}
+
 struct App {
     path_field: String,
     loaded_path: Option<PathBuf>,
@@ -222,6 +238,10 @@ struct App {
     text_checkerboard: bool,
     export_format: ExportFormat,
     sheet_background: SheetBackground,
+    vehicle_scroll_to_selected: bool,
+    view_history: Vec<ViewState>,
+    view_future: Vec<ViewState>,
+    current_view: Option<ViewState>,
 }
 
 impl App {
@@ -277,6 +297,10 @@ impl App {
             text_checkerboard: false,
             export_format: ExportFormat::Png,
             sheet_background: SheetBackground::Transparent,
+            vehicle_scroll_to_selected: false,
+            view_history: Vec::new(),
+            view_future: Vec::new(),
+            current_view: None,
         };
 
         let restored = restore_last.then(restore_last_path).flatten();
@@ -748,6 +772,24 @@ impl App {
             });
 
             ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(
+                        !self.view_history.is_empty(),
+                        egui::Button::new("<").small(),
+                    )
+                    .on_hover_text("Go back to the previous viewed item")
+                    .clicked()
+                {
+                    self.go_back();
+                }
+                if ui
+                    .add_enabled(!self.view_future.is_empty(), egui::Button::new(">").small())
+                    .on_hover_text("Go forward to the next viewed item")
+                    .clicked()
+                {
+                    self.go_forward();
+                }
+                ui.separator();
                 ui.selectable_value(&mut self.tab, Tab::Fonts, "Fonts");
                 ui.selectable_value(&mut self.tab, Tab::Sprites, "Sprites");
                 ui.selectable_value(&mut self.tab, Tab::Vehicles, "Vehicles");
@@ -837,7 +879,9 @@ impl App {
                 } else {
                     format!("{} glyph slots", font.size)
                 };
-                if selectable_list_row(ui, selected_font, &format!("Font {index}"), &secondary) {
+                if selectable_list_row(ui, selected_font, &format!("Font {index}"), &secondary)
+                    .clicked()
+                {
                     selected = Some(index);
                 }
             }
@@ -1743,19 +1787,27 @@ impl App {
         ui.separator();
 
         let mut selected = None;
+        let scroll_to_selected = self.vehicle_scroll_to_selected;
         egui::ScrollArea::vertical().show(ui, |ui| {
             for (index, info) in self.car_infos.iter().enumerate() {
                 let selected_vehicle = self.selected_vehicle == index;
-                if selectable_list_row(
+                let response = selectable_list_row(
                     ui,
                     selected_vehicle,
                     &car_model_label(info.model),
                     &format!("sprite {}", info.sprite),
-                ) {
+                );
+                if selected_vehicle && scroll_to_selected {
+                    response.scroll_to_me(Some(egui::Align::Center));
+                }
+                if response.clicked() {
                     selected = Some(index);
                 }
             }
         });
+        if scroll_to_selected {
+            self.vehicle_scroll_to_selected = false;
+        }
 
         if let Some(index) = selected {
             self.select_vehicle(index);
@@ -2063,6 +2115,7 @@ impl App {
         self.selected_vehicle = index;
         self.sprite_palette = SpritePalette::Own;
         self.vehicle_delta = None;
+        self.vehicle_scroll_to_selected = true;
         if let Some(info) = self.car_infos.get(index) {
             let model = info.model;
             self.selected_sprite = self
@@ -3430,6 +3483,63 @@ impl App {
                 ui.end_row();
             });
     }
+    fn view_state(&self) -> ViewState {
+        ViewState {
+            tab: self.tab,
+            selected_font: self.selected_font,
+            selected_glyph: self.selected_glyph,
+            selected_sprite: self.selected_sprite,
+            sprite_category_filter: self.sprite_category_filter,
+            selected_vehicle: self.selected_vehicle,
+            vehicle_delta: self.vehicle_delta,
+            selected_tile: self.selected_tile,
+            tile_group_filter: self.tile_group_filter,
+            palette_mode: self.palette_mode,
+            selected_virtual_palette: self.selected_virtual_palette,
+            selected_physical_palette: self.selected_physical_palette,
+        }
+    }
+
+    fn restore_view(&mut self, state: ViewState) {
+        self.tab = state.tab;
+        self.selected_font = state.selected_font;
+        self.selected_glyph = state.selected_glyph;
+        self.selected_sprite = state.selected_sprite;
+        self.sprite_category_filter = state.sprite_category_filter;
+        self.selected_vehicle = state.selected_vehicle;
+        self.vehicle_delta = state.vehicle_delta;
+        self.selected_tile = state.selected_tile;
+        self.tile_group_filter = state.tile_group_filter;
+        self.palette_mode = state.palette_mode;
+        self.selected_virtual_palette = state.selected_virtual_palette;
+        self.selected_physical_palette = state.selected_physical_palette;
+        if self.tab == Tab::Vehicles {
+            self.vehicle_scroll_to_selected = true;
+        }
+    }
+
+    fn go_back(&mut self) {
+        let Some(previous) = self.view_history.pop() else {
+            return;
+        };
+        if let Some(current) = self.current_view.take() {
+            self.view_future.push(current);
+        }
+        self.restore_view(previous.clone());
+        self.current_view = Some(previous);
+    }
+
+    fn go_forward(&mut self) {
+        let Some(next) = self.view_future.pop() else {
+            return;
+        };
+        if let Some(current) = self.current_view.take() {
+            self.view_history.push(current);
+        }
+        self.restore_view(next.clone());
+        self.current_view = Some(next);
+    }
+
     fn handle_keyboard(&mut self, ctx: &egui::Context) {
         if ctx.wants_keyboard_input() {
             return;
@@ -3609,6 +3719,10 @@ impl eframe::App for App {
             self.load_path(path);
         }
 
+        if self.current_view.is_none() {
+            self.current_view = Some(self.view_state());
+        }
+
         self.handle_keyboard(ctx);
         self.toolbar(ctx);
 
@@ -3626,6 +3740,15 @@ impl eframe::App for App {
                     egui::ScrollArea::vertical().show(ui, |ui| self.overview(ui));
                 });
             }
+        }
+
+        let next_view = self.view_state();
+        if self.current_view.as_ref() != Some(&next_view) {
+            if let Some(previous) = self.current_view.take() {
+                self.view_history.push(previous);
+                self.view_future.clear();
+            }
+            self.current_view = Some(next_view);
         }
     }
 }
@@ -3714,7 +3837,12 @@ fn car_rating_label(rating: u8) -> String {
     }
 }
 
-fn selectable_list_row(ui: &mut egui::Ui, selected: bool, primary: &str, secondary: &str) -> bool {
+fn selectable_list_row(
+    ui: &mut egui::Ui,
+    selected: bool,
+    primary: &str,
+    secondary: &str,
+) -> egui::Response {
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 40.0), Sense::click());
     let visuals = &ui.style().visuals;
@@ -3753,7 +3881,7 @@ fn selectable_list_row(ui: &mut egui::Ui, selected: bool, primary: &str, seconda
         secondary_colour,
     );
 
-    response.clicked()
+    response
 }
 
 fn car_door_label(index: usize, door: &StyCarDoor) -> String {

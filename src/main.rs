@@ -67,6 +67,32 @@ enum TextAlignment {
     Right,
 }
 
+/// Which vehicles the vehicle list shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VehicleFilter {
+    All,
+    Recycled,
+    NotRecycled,
+}
+
+impl VehicleFilter {
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Recycled => "Recycled",
+            Self::NotRecycled => "Not recycled",
+        }
+    }
+
+    fn matches(self, recycled: bool) -> bool {
+        match self {
+            Self::All => true,
+            Self::Recycled => recycled,
+            Self::NotRecycled => !recycled,
+        }
+    }
+}
+
 impl TextAlignment {
     fn label(self) -> &'static str {
         match self {
@@ -184,6 +210,7 @@ struct ViewState {
     sprite_category_filter: Option<usize>,
     selected_vehicle: usize,
     vehicle_delta: Option<usize>,
+    vehicle_filter: VehicleFilter,
     selected_tile: usize,
     tile_group_filter: Option<u8>,
     palette_mode: PaletteMode,
@@ -218,6 +245,7 @@ struct App {
     selected_vehicle: usize,
     vehicle_zoom: f32,
     vehicle_delta: Option<usize>,
+    vehicle_filter: VehicleFilter,
     vehicle_delta_overlay: bool,
     vehicle_show_turret: bool,
     vehicle_show_hitbox: bool,
@@ -278,6 +306,7 @@ impl App {
             selected_vehicle: 0,
             vehicle_zoom: 3.0,
             vehicle_delta: None,
+            vehicle_filter: VehicleFilter::All,
             vehicle_delta_overlay: true,
             vehicle_show_turret: true,
             vehicle_show_hitbox: false,
@@ -1416,41 +1445,32 @@ impl App {
                     .into_iter()
                     .collect::<Vec<_>>()
             } else {
-                let category_count = match category {
-                    Some("Ped") => self.palettes.as_ref().map(|p| p.counts[3]),
-                    Some("Code object") => self.palettes.as_ref().map(|p| p.counts[4]),
-                    Some("Map object") => self.palettes.as_ref().map(|p| p.counts[5]),
-                    _ => None,
-                };
+                let category_count = sprite_category_remap_category(category)
+                    .and_then(|(index, _)| self.palettes.as_ref().map(|p| p.counts[index]));
                 (0..category_count.unwrap_or(0))
                     .map(|remap| remap as u8)
                     .collect()
             };
             let sprite_palette = match self.sprite_palette {
-                SpritePalette::CarRemap(remap)
-                    if !car_models.is_empty() && available_remaps.contains(&remap) =>
-                {
-                    self.sprite_palette
+                SpritePalette::Own => SpritePalette::Own,
+                SpritePalette::CarRemap(remap) => {
+                    if !car_models.is_empty() && available_remaps.contains(&remap) {
+                        SpritePalette::CarRemap(remap)
+                    } else {
+                        SpritePalette::Own
+                    }
                 }
-                SpritePalette::PedRemap(remap)
-                    if category == Some("Ped") && (remap as usize) < available_remaps.len() =>
-                {
-                    self.sprite_palette
+                palette => {
+                    let remap = sprite_palette_remap(palette).unwrap_or(0);
+                    let matches_category = sprite_category_remap_category(category)
+                        .map(|(index, _)| sprite_palette_category(palette) == Some(index))
+                        .unwrap_or(false);
+                    if matches_category && (remap as usize) < available_remaps.len() {
+                        palette
+                    } else {
+                        SpritePalette::Own
+                    }
                 }
-                SpritePalette::CodeObjectRemap(remap)
-                    if category == Some("Code object")
-                        && (remap as usize) < available_remaps.len() =>
-                {
-                    self.sprite_palette
-                }
-                SpritePalette::MapObjectRemap(remap)
-                    if category == Some("Map object")
-                        && (remap as usize) < available_remaps.len() =>
-                {
-                    self.sprite_palette
-                }
-                SpritePalette::Own => self.sprite_palette,
-                _ => SpritePalette::Own,
             };
             let virtual_palette = self.palettes.as_ref().map(|palettes| match sprite_palette {
                 SpritePalette::Own => palettes.sprite_virtual_palette(index),
@@ -1462,6 +1482,8 @@ impl App {
                 SpritePalette::MapObjectRemap(remap) => {
                     palettes.map_object_remap_virtual_palette(remap)
                 }
+                SpritePalette::UserRemap(remap) => palettes.user_remap_virtual_palette(remap),
+                SpritePalette::FontRemap(remap) => palettes.font_remap_virtual_palette(remap),
             });
             let palette_category = virtual_palette
                 .and_then(|virtual_palette| {
@@ -1603,12 +1625,7 @@ impl App {
             }
         }
 
-        let shared_remap_category = match category {
-            Some("Ped") => Some((3, "Ped")),
-            Some("Code object") => Some((4, "Code object")),
-            Some("Map object") => Some((5, "Map object")),
-            _ => None,
-        };
+        let shared_remap_category = sprite_category_remap_category(category);
         if let Some((count_index, label)) = shared_remap_category {
             if let Some(palettes) = &self.palettes {
                 let count = palettes.counts[count_index];
@@ -1637,11 +1654,7 @@ impl App {
                         for remap in 0..count {
                             let virtual_palette = base.wrapping_add(remap);
                             let colour = palette_preview_colour(palettes, virtual_palette);
-                            let palette = match count_index {
-                                3 => SpritePalette::PedRemap(remap as u8),
-                                4 => SpritePalette::CodeObjectRemap(remap as u8),
-                                _ => SpritePalette::MapObjectRemap(remap as u8),
-                            };
+                            let palette = remap_palette(count_index, remap as u8);
                             let selected = sprite_palette == palette;
                             let button = egui::Button::new(
                                 RichText::new(format!("Remap {remap}"))
@@ -1780,20 +1793,47 @@ impl App {
             self.selected_vehicle = self.car_infos.len() - 1;
         }
 
+        let recycled = self.vehicle_recycled_flags();
+        let visible = self.visible_vehicle_indices(&recycled);
+
         ui.label(format!(
             "{} CARI records  •  {} recycled",
             self.car_infos.len(),
-            self.sty
-                .as_ref()
-                .map(|sty| sty.recycled_car_models().len())
-                .unwrap_or(0)
+            recycled.iter().filter(|value| **value).count()
+        ));
+        ui.horizontal(|ui| {
+            ui.label("Show");
+            egui::ComboBox::from_id_salt("vehicle-filter")
+                .selected_text(self.vehicle_filter.label())
+                .show_ui(ui, |ui| {
+                    for filter in [
+                        VehicleFilter::All,
+                        VehicleFilter::Recycled,
+                        VehicleFilter::NotRecycled,
+                    ] {
+                        ui.selectable_value(&mut self.vehicle_filter, filter, filter.label());
+                    }
+                });
+        });
+        ui.small(format!(
+            "{} of {} shown",
+            visible.len(),
+            self.car_infos.len()
         ));
         ui.separator();
+
+        if !visible.contains(&self.selected_vehicle) {
+            if let Some(index) = visible.first() {
+                self.select_vehicle(*index);
+                self.vehicle_scroll_to_selected = true;
+            }
+        }
 
         let mut selected = None;
         let scroll_to_selected = self.vehicle_scroll_to_selected;
         egui::ScrollArea::vertical().show(ui, |ui| {
-            for (index, info) in self.car_infos.iter().enumerate() {
+            for index in visible {
+                let info = &self.car_infos[index];
                 let selected_vehicle = self.selected_vehicle == index;
                 let response = selectable_list_row(
                     ui,
@@ -1801,10 +1841,23 @@ impl App {
                     &car_model_label(info.model),
                     &format!("sprite {}", info.sprite),
                 );
+                if recycled[index] {
+                    ui.painter().circle_filled(
+                        response.rect.right_center() + Vec2::new(-10.0, 0.0),
+                        4.0,
+                        Color32::from_rgb(70, 190, 110),
+                    );
+                }
+                let clicked = response.clicked();
+                if recycled[index] {
+                    response
+                        .clone()
+                        .on_hover_text("Recycled: appears in singleplayer traffic");
+                }
                 if selected_vehicle && scroll_to_selected {
                     response.scroll_to_me(Some(egui::Align::Center));
                 }
-                if response.clicked() {
+                if clicked {
                     selected = Some(index);
                 }
             }
@@ -1816,6 +1869,28 @@ impl App {
         if let Some(index) = selected {
             self.select_vehicle(index);
         }
+    }
+
+    /// Whether each vehicle of the list is listed for recycling.
+    fn vehicle_recycled_flags(&self) -> Vec<bool> {
+        let Some(sty) = self.sty.as_ref() else {
+            return Vec::new();
+        };
+        let recycled = sty.recycled_car_models();
+        self.car_infos
+            .iter()
+            .map(|info| recycled.contains(&info.model))
+            .collect()
+    }
+
+    /// The vehicle indices that pass the current recycling filter.
+    fn visible_vehicle_indices(&self, recycled: &[bool]) -> Vec<usize> {
+        (0..self.car_infos.len())
+            .filter(|index| {
+                self.vehicle_filter
+                    .matches(recycled.get(*index).copied().unwrap_or(false))
+            })
+            .collect()
     }
 
     fn vehicle_inspector(&mut self, ui: &mut egui::Ui) {
@@ -3626,6 +3701,7 @@ impl App {
             sprite_category_filter: self.sprite_category_filter,
             selected_vehicle: self.selected_vehicle,
             vehicle_delta: self.vehicle_delta,
+            vehicle_filter: self.vehicle_filter,
             selected_tile: self.selected_tile,
             tile_group_filter: self.tile_group_filter,
             palette_mode: self.palette_mode,
@@ -3643,6 +3719,7 @@ impl App {
         self.sprite_category_filter = state.sprite_category_filter;
         self.selected_vehicle = state.selected_vehicle;
         self.vehicle_delta = state.vehicle_delta;
+        self.vehicle_filter = state.vehicle_filter;
         self.selected_tile = state.selected_tile;
         self.tile_group_filter = state.tile_group_filter;
         self.palette_mode = state.palette_mode;
@@ -3751,13 +3828,14 @@ impl App {
 
     fn jump_to_vehicle_letter(&mut self, character: char) {
         let target = character.to_lowercase().next().unwrap_or(character);
-        let best = self
-            .car_infos
+        let recycled = self.vehicle_recycled_flags();
+        let visible = self.visible_vehicle_indices(&recycled);
+        let best = visible
             .iter()
-            .enumerate()
-            .filter_map(|(index, info)| {
+            .filter_map(|index| {
+                let info = &self.car_infos[*index];
                 let label = car_model_name(info.model).unwrap_or("").to_lowercase();
-                label.starts_with(target).then_some((label, index))
+                label.starts_with(target).then_some((label, *index))
             })
             .min_by_key(|(label, index)| (label.clone(), *index));
 
@@ -3799,10 +3877,18 @@ impl App {
                 if self.car_infos.is_empty() {
                     return;
                 }
-                let next_index = (self.selected_vehicle as isize + step)
-                    .rem_euclid(self.car_infos.len() as isize)
-                    as usize;
-                self.select_vehicle(next_index);
+                let recycled = self.vehicle_recycled_flags();
+                let visible = self.visible_vehicle_indices(&recycled);
+                if visible.is_empty() {
+                    return;
+                }
+                let position = visible
+                    .iter()
+                    .position(|index| *index == self.selected_vehicle)
+                    .unwrap_or(0);
+                let next_position =
+                    (position as isize + step).rem_euclid(visible.len() as isize) as usize;
+                self.select_vehicle(visible[next_position]);
             }
             Tab::Tiles => {
                 let count = self.sty.as_ref().map(|sty| sty.tile_count()).unwrap_or(0);
@@ -4116,6 +4202,57 @@ fn glyph_label(glyph: usize) -> String {
         Some(ch) => format!("{glyph}  {ch}"),
         None if glyph == 94 => format!("{glyph}  (unused)"),
         None => glyph.to_string(),
+    }
+}
+
+/// The `PALB` palette category that holds the shared remaps of a sprite
+/// category, with the label used in the inspector.
+fn sprite_category_remap_category(category: Option<&str>) -> Option<(usize, &'static str)> {
+    match category {
+        Some("Ped") => Some((3, "Ped")),
+        Some("Code object") => Some((4, "Code object")),
+        Some("Map object") => Some((5, "Map object")),
+        Some("User") => Some((6, "User")),
+        Some("Font") => Some((7, "Font")),
+        _ => None,
+    }
+}
+
+/// The shared remap palette of a `PALB` category.
+fn remap_palette(category: usize, remap: u8) -> SpritePalette {
+    match category {
+        2 => SpritePalette::CarRemap(remap),
+        3 => SpritePalette::PedRemap(remap),
+        4 => SpritePalette::CodeObjectRemap(remap),
+        5 => SpritePalette::MapObjectRemap(remap),
+        6 => SpritePalette::UserRemap(remap),
+        _ => SpritePalette::FontRemap(remap),
+    }
+}
+
+/// The `PALB` palette category of a shared remap palette.
+fn sprite_palette_category(palette: SpritePalette) -> Option<usize> {
+    match palette {
+        SpritePalette::Own => None,
+        SpritePalette::CarRemap(_) => Some(2),
+        SpritePalette::PedRemap(_) => Some(3),
+        SpritePalette::CodeObjectRemap(_) => Some(4),
+        SpritePalette::MapObjectRemap(_) => Some(5),
+        SpritePalette::UserRemap(_) => Some(6),
+        SpritePalette::FontRemap(_) => Some(7),
+    }
+}
+
+/// The remap number of a shared remap palette.
+fn sprite_palette_remap(palette: SpritePalette) -> Option<u8> {
+    match palette {
+        SpritePalette::Own => None,
+        SpritePalette::CarRemap(remap)
+        | SpritePalette::PedRemap(remap)
+        | SpritePalette::CodeObjectRemap(remap)
+        | SpritePalette::MapObjectRemap(remap)
+        | SpritePalette::UserRemap(remap)
+        | SpritePalette::FontRemap(remap) => Some(remap),
     }
 }
 
@@ -4656,6 +4793,51 @@ mod ui_tests {
         app.tab = Tab::Vehicles;
         let _ = ctx.run(egui::RawInput::default(), |ctx| app.vehicles_tab(ctx));
         assert_eq!(app.selected_sprite, 0);
+    }
+
+    #[test]
+    fn recycling_filter_limits_the_vehicle_list() {
+        fn car_record(model: u8, raw_sprite: u8) -> Vec<u8> {
+            vec![model, raw_sprite, 24, 48, 0, 0, 0, 20, 0, 0, 0, 0, 0, 0, 0]
+        }
+
+        let mut data = synthetic_sty();
+        let mut cari = Vec::new();
+        cari.extend(car_record(10, 1));
+        cari.extend(car_record(11, 0));
+        cari.extend(car_record(12, 0));
+        push_section(&mut data, b"CARI", &cari);
+        push_section(&mut data, b"RECY", &[10, 12, 255]);
+        let sty = StyFile::parse(&data).unwrap();
+
+        let mut app = App::new_inner(None, false);
+        app.file_size = data.len();
+        app.palettes = sty.extract_palette_data();
+        app.car_infos = sty.car_infos();
+        app.sty = Some(sty);
+        app.tab = Tab::Vehicles;
+
+        let recycled = app.vehicle_recycled_flags();
+        assert_eq!(recycled, vec![true, false, true]);
+        assert_eq!(app.visible_vehicle_indices(&recycled), vec![0, 1, 2]);
+
+        app.vehicle_filter = VehicleFilter::Recycled;
+        assert_eq!(app.visible_vehicle_indices(&recycled), vec![0, 2]);
+
+        app.vehicle_filter = VehicleFilter::NotRecycled;
+        assert_eq!(app.visible_vehicle_indices(&recycled), vec![1]);
+
+        // Selecting a recycled vehicle keeps the filter working.
+        app.vehicle_filter = VehicleFilter::Recycled;
+        app.selected_vehicle = 0;
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| app.vehicles_tab(ctx));
+        assert_eq!(app.selected_vehicle, 0);
+
+        // Switching to the filter that hides it moves the selection.
+        app.vehicle_filter = VehicleFilter::NotRecycled;
+        let _ = ctx.run(egui::RawInput::default(), |ctx| app.vehicles_tab(ctx));
+        assert_eq!(app.selected_vehicle, 1);
     }
 
     #[test]

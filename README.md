@@ -34,12 +34,15 @@ The viewer can now:
   a scrollable inspector for all `CARI` properties, including community car
   codenames, traffic ratings, vehicle flags, door positions, sprite ranges and
   shared remap palettes;
+- filter the vehicle list by recycling (`RECY`), so the models that appear in
+  singleplayer traffic can be shown on their own, with a marker in the list;
 - overlay vehicle turrets and hitboxes in the preview, and mark walk-in
   (“bus”) doors;
 - browse car deltas by ID and typical use, view them alone or overlaid on the
   vehicle, and recolour both with the selected remap palette;
 - preview a selected sprite with its own palette or a shared car, ped,
-  code-object or map-object remap palette, using colour-coded remap buttons;
+  code-object, map-object, user or font remap palette, using colour-coded
+  remap buttons;
 - browse virtual and physical palettes as 256-colour swatch grids, including
   the virtual-to-physical mapping and palette category;
 - click a palette swatch to inspect it and show its index, `rgba(...)` value and

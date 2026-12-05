@@ -193,6 +193,8 @@ pub enum SpritePalette {
     PedRemap(u8),
     CodeObjectRemap(u8),
     MapObjectRemap(u8),
+    UserRemap(u8),
+    FontRemap(u8),
 }
 
 /// The `PALB` palette categories, in file order.
@@ -261,6 +263,16 @@ impl PaletteData {
         self.bases[5]
     }
 
+    /// The virtual palette base used by shared user remap palettes.
+    pub fn user_remap_base(&self) -> u16 {
+        self.bases[6]
+    }
+
+    /// The virtual palette base used by shared font remap palettes.
+    pub fn font_remap_base(&self) -> u16 {
+        self.bases[7]
+    }
+
     /// The virtual palette used by a shared car-remap palette number.
     pub fn car_remap_virtual_palette(&self, remap: u8) -> u16 {
         self.car_remap_base().wrapping_add(remap as u16)
@@ -279,6 +291,16 @@ impl PaletteData {
     /// The virtual palette used by a shared map-object-remap palette number.
     pub fn map_object_remap_virtual_palette(&self, remap: u8) -> u16 {
         self.map_object_remap_base().wrapping_add(remap as u16)
+    }
+
+    /// The virtual palette used by a shared user remap palette number.
+    pub fn user_remap_virtual_palette(&self, remap: u8) -> u16 {
+        self.user_remap_base().wrapping_add(remap as u16)
+    }
+
+    /// The virtual palette used by a shared font remap palette number.
+    pub fn font_remap_virtual_palette(&self, remap: u8) -> u16 {
+        self.font_remap_base().wrapping_add(remap as u16)
     }
 
     /// The category and local palette number of a virtual palette.
@@ -1489,6 +1511,8 @@ impl StyFile {
             SpritePalette::MapObjectRemap(remap) => {
                 palettes.map_object_remap_virtual_palette(remap)
             }
+            SpritePalette::UserRemap(remap) => palettes.user_remap_virtual_palette(remap),
+            SpritePalette::FontRemap(remap) => palettes.font_remap_virtual_palette(remap),
         };
         let sprg = self.section(b"SPRG")?;
         let colours = palettes.rgb_palette(virtual_palette);
@@ -1999,7 +2023,7 @@ mod tests {
         let palettes = PaletteData {
             counts: [1, 1, 1, 1, 1, 1, 1, 1],
             bases: [0, 1, 2, 3, 4, 5, 6, 7],
-            phys_palette: vec![0, 0, 1, 0, 0, 0, 0, 0],
+            phys_palette: vec![0, 0, 1, 0, 0, 0, 1, 1],
             ppal,
         };
 
@@ -2008,6 +2032,8 @@ mod tests {
         assert_eq!(palettes.ped_remap_virtual_palette(0), 3);
         assert_eq!(palettes.code_object_remap_virtual_palette(0), 4);
         assert_eq!(palettes.map_object_remap_virtual_palette(0), 5);
+        assert_eq!(palettes.user_remap_virtual_palette(0), 6);
+        assert_eq!(palettes.font_remap_virtual_palette(0), 7);
 
         let own = sty
             .parse_sprite_with_palette(&palettes, 0, SpritePalette::Own)
@@ -2018,12 +2044,23 @@ mod tests {
         assert_eq!(own.pixels, [255, 0, 0, 255]);
         assert_eq!(remapped.pixels, [0, 255, 0, 255]);
 
+        let user_remapped = sty
+            .parse_sprite_with_palette(&palettes, 0, SpritePalette::UserRemap(0))
+            .unwrap();
+        let font_remapped = sty
+            .parse_sprite_with_palette(&palettes, 0, SpritePalette::FontRemap(0))
+            .unwrap();
+        assert_eq!(user_remapped.pixels, [0, 255, 0, 255]);
+        assert_eq!(font_remapped.pixels, [0, 255, 0, 255]);
+
         assert_eq!(palettes.palette_category(0), Some(("Tile", 0)));
         assert_eq!(palettes.palette_category(1), Some(("Sprite", 0)));
         assert_eq!(palettes.palette_category(2), Some(("Car remap", 0)));
         assert_eq!(palettes.palette_category(3), Some(("Ped remap", 0)));
         assert_eq!(palettes.palette_category(4), Some(("Code-object remap", 0)));
         assert_eq!(palettes.palette_category(5), Some(("Map-object remap", 0)));
+        assert_eq!(palettes.palette_category(6), Some(("User remap", 0)));
+        assert_eq!(palettes.palette_category(7), Some(("Font remap", 0)));
         assert_eq!(palettes.palette_category(8), None);
     }
 

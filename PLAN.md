@@ -156,6 +156,18 @@ for this file.
       map-object, user and font remaps; the remaining slots are reserved and
       black.
 
+### Phase 10 — user and font remaps, recycling filter (done)
+
+- [x] Add the `PALB` user-remap and font-remap categories to the palette data
+      and the sprite palette modes.
+- [x] Offer the user and font remaps for sprites of the matching `SPRB`
+      category, colour-coded like the other remap buttons.
+- [x] Filter the vehicle list by recycling, with a marker for recycled models.
+- [x] Keep the arrow-key navigation and the letter search inside the filtered
+      vehicle list.
+- [ ] Offer the font remaps in the Fonts tab as well (currently only in the
+      sprite browser's `font` category).
+
 ## Data policy and `.gitignore`
 
 The following are ignored: `/data/`, `*.sty`, `*.gmp`, `*.scr`, `*.gxt`,

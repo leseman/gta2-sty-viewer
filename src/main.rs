@@ -250,6 +250,7 @@ struct App {
     vehicle_deltas: Vec<usize>,
     vehicle_filter: VehicleFilter,
     vehicle_delta_overlay: bool,
+    vehicle_export_deltas_only: bool,
     vehicle_show_turret: bool,
     vehicle_show_hitbox: bool,
     selected_tile: usize,
@@ -312,6 +313,7 @@ impl App {
             vehicle_deltas: Vec::new(),
             vehicle_filter: VehicleFilter::All,
             vehicle_delta_overlay: true,
+            vehicle_export_deltas_only: false,
             vehicle_show_turret: true,
             vehicle_show_hitbox: false,
             selected_tile: 0,
@@ -681,7 +683,11 @@ impl App {
 
         let palette = self.sprite_palette;
         let deltas = self.vehicle_deltas.clone();
-        let overlay = self.vehicle_delta_overlay;
+        let overlay = vehicle_export_overlay(
+            &deltas,
+            self.vehicle_delta_overlay,
+            self.vehicle_export_deltas_only,
+        );
         let Some(vehicle) = self.palettes.as_ref().and_then(|palettes| {
             if deltas.is_empty() {
                 sty.parse_sprite_with_palette(palettes, sprite_index, palette)
@@ -708,10 +714,25 @@ impl App {
         };
         let (width, height, pixels) = compose_vehicle_sprites(&vehicle, turret.as_ref());
 
+        let delta_suffix = if deltas.is_empty() {
+            String::new()
+        } else {
+            let ids = deltas
+                .iter()
+                .map(usize::to_string)
+                .collect::<Vec<_>>()
+                .join("-");
+            if self.vehicle_export_deltas_only {
+                format!("-deltas-{ids}-only")
+            } else {
+                format!("-deltas-{ids}")
+            }
+        };
         let name = format!(
-            "vehicle-model-{}-sprite-{}.{}",
+            "vehicle-model-{}-sprite-{}{}.{}",
             info.model,
             sprite_index,
+            delta_suffix,
             self.export_format.extension()
         );
         let Some(path) = save_image_dialog(&name, "Save vehicle image", self.export_format) else {
@@ -2392,6 +2413,13 @@ impl App {
                 self.tab = Tab::Sprites;
             }
         });
+        ui.add_enabled(
+            !self.vehicle_deltas.is_empty(),
+            egui::Checkbox::new(&mut self.vehicle_export_deltas_only, "Export deltas only"),
+        )
+        .on_hover_text(
+            "Save only the pixels changed by the selected deltas, without the vehicle body.",
+        );
     }
 
     fn select_vehicle(&mut self, index: usize) {
@@ -4303,6 +4331,18 @@ fn toggle_vehicle_delta(selected: &mut Vec<usize>, delta_id: usize) {
     selected.push(delta_id);
 }
 
+/// Whether a vehicle export should draw the selected deltas over the car body.
+///
+/// Exporting deltas only is an export-time choice, independent of the preview's
+/// "Overlay on car" toggle.
+fn vehicle_export_overlay(
+    deltas: &[usize],
+    preview_overlay: bool,
+    export_deltas_only: bool,
+) -> bool {
+    deltas.is_empty() || (preview_overlay && !export_deltas_only)
+}
+
 fn blend_pixel(destination: &mut [u8], source: &[u8]) {
     let source_alpha = u32::from(source[3]);
     if source_alpha == 0 {
@@ -5415,6 +5455,19 @@ mod ui_tests {
         assert_eq!(selected, vec![7]);
         toggle_vehicle_delta(&mut selected, 7);
         assert!(selected.is_empty());
+    }
+
+    #[test]
+    fn export_deltas_only_omits_the_vehicle_body() {
+        // Without a delta selection, the normal vehicle is exported.
+        assert!(vehicle_export_overlay(&[], true, true));
+        assert!(vehicle_export_overlay(&[], false, true));
+
+        // With deltas selected, the export checkbox overrides the preview toggle.
+        assert!(!vehicle_export_overlay(&[2], true, true));
+        assert!(!vehicle_export_overlay(&[2], false, true));
+        assert!(vehicle_export_overlay(&[2], true, false));
+        assert!(!vehicle_export_overlay(&[2], false, false));
     }
 
     #[test]

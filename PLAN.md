@@ -177,8 +177,9 @@ for this file.
 - [x] Export the text preview as PNG or BMP at the preview scale and alignment,
       including grey fallback blocks for characters without a glyph.
 - [x] Export individual sprites as BMP as well as PNG.
-- [x] Add PNG/BMP export for vehicles, including selected deltas and the
-      optional turret.
+- [x] Add PNG/BMP export for vehicles, including selected deltas, the
+      optional turret, and an **Export deltas only** option that omits the
+      vehicle body.
 - [x] Add PNG/BMP export for tiles.
 - [x] Reset the sprite category filter when **Show in Sprites** is used from the
       Vehicles tab.

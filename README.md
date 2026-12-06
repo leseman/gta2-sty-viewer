@@ -60,9 +60,10 @@ The viewer can now:
 - preview text with the original bitmap fonts, with font, scale, alignment,
   upper-case, space-advance and checkerboard controls; by default it derives
   the space advance and line height from the font’s own metric glyphs;
-- export font sheets, sprite sheets, individual glyphs, sprites, vehicles,
-  tiles and the text preview as PNG or BMP, with transparent, white, black or
-  magenta sheet backgrounds; export palettes as PNG;
+- export font sheets, sprite sheets, individual glyphs, sprites, vehicles
+  (including only the selected deltas), tiles and the text preview as PNG or
+  BMP, with transparent, white, black or magenta sheet backgrounds; export
+  palettes as PNG;
 - hide empty glyph slots and handle one-glyph fonts or empty slots without
   failing;
 - open `fstyle.sty` normally even though it has no `TILE` section.

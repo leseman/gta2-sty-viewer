@@ -162,11 +162,32 @@ for this file.
       and the sprite palette modes.
 - [x] Offer the user and font remaps for sprites of the matching `SPRB`
       category, colour-coded like the other remap buttons.
-- [x] Filter the vehicle list by recycling, with a marker for recycled models.
+- [x] Filter the vehicle list by recycling. The list no longer uses a green
+      marker; the Show dropdown is the only recycling filter.
 - [x] Keep the arrow-key navigation and the letter search inside the filtered
       vehicle list.
-- [ ] Offer the font remaps in the Fonts tab as well (currently only in the
-      sprite browser's `font` category).
+- [x] Offer the font remaps in the Fonts tab as well as in the sprite browser's
+      `font` category.
+
+### Phase 11 — remaps and export coverage (done)
+
+- [x] Add colour-coded font remap buttons to the Fonts tab.
+- [x] Add the same font remap buttons to the Text tab and render previews with
+      the selected remap.
+- [x] Export the text preview as PNG or BMP at the preview scale and alignment,
+      including grey fallback blocks for characters without a glyph.
+- [x] Export individual sprites as BMP as well as PNG.
+- [x] Add PNG/BMP export for vehicles, including selected deltas and the
+      optional turret.
+- [x] Add PNG/BMP export for tiles.
+- [x] Reset the sprite category filter when **Show in Sprites** is used from the
+      Vehicles tab.
+- [x] Make car deltas multi-selectable: a dent and a door combine, while two
+      states of the same door conflict and replace each other; **Default**
+      clears the whole selection.
+- [x] Show only the remap number on sprite remap buttons.
+- [x] Add synthetic tests for delta conflicts, multi-delta decoding, font
+      remaps and the text/vehicle render helpers.
 
 ## Data policy and `.gitignore`
 
@@ -199,7 +220,7 @@ sty-viewer "/path/to/GTA2/data/fstyle.sty"
 
 ## GitHub checklist
 
-The repository is initialized and published as a private GitHub repository:
+The repository is initialized and published as a public GitHub repository:
 
 ```text
 https://github.com/leseman/gta2-sty-viewer
@@ -211,6 +232,5 @@ https://github.com/leseman/gta2-sty-viewer
 - [x] `git ls-files` contains no game assets or binaries
 - [x] README explains that the user must supply their own `.sty` file
 - [x] CI passes on a clean clone (fmt, check, clippy, tests)
-- [ ] inspect the repository in the browser
-- [ ] optionally make the repository public after the audit:
-      `gh repo edit --visibility public --accept-visibility-change-consequences`
+- [x] inspect the repository in the browser
+- [x] make the repository public

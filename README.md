@@ -35,14 +35,19 @@ The viewer can now:
   codenames, traffic ratings, vehicle flags, door positions, sprite ranges and
   shared remap palettes;
 - filter the vehicle list by recycling (`RECY`), so the models that appear in
-  singleplayer traffic can be shown on their own, with a marker in the list;
+  singleplayer traffic can be shown on their own;
 - overlay vehicle turrets and hitboxes in the preview, and mark walk-in
   (“bus”) doors;
-- browse car deltas by ID and typical use, view them alone or overlaid on the
-  vehicle, and recolour both with the selected remap palette;
+- select one or more car deltas by ID and typical use, with automatic conflict
+  handling (for example a dent and a door combine, while two states of the same
+  door replace each other) and a **Default** button to clear the selection;
+  view them alone or overlaid on the vehicle, and recolour both with the
+  selected remap palette;
 - preview a selected sprite with its own palette or a shared car, ped,
   code-object, map-object, user or font remap palette, using colour-coded
   remap buttons;
+- preview fonts and text with the shared font remap palettes, using the same
+  bare-number remap buttons as the sprite tabs;
 - browse virtual and physical palettes as 256-colour swatch grids, including
   the virtual-to-physical mapping and palette category;
 - click a palette swatch to inspect it and show its index, `rgba(...)` value and
@@ -55,9 +60,9 @@ The viewer can now:
 - preview text with the original bitmap fonts, with font, scale, alignment,
   upper-case, space-advance and checkerboard controls; by default it derives
   the space advance and line height from the font’s own metric glyphs;
-- export font sheets and sprite sheets as PNG or BMP, with transparent, white,
-  black or magenta sheet backgrounds; export individual glyphs and sprites and
-  palettes as PNG;
+- export font sheets, sprite sheets, individual glyphs, sprites, vehicles,
+  tiles and the text preview as PNG or BMP, with transparent, white, black or
+  magenta sheet backgrounds; export palettes as PNG;
 - hide empty glyph slots and handle one-glyph fonts or empty slots without
   failing;
 - open `fstyle.sty` normally even though it has no `TILE` section.
@@ -127,10 +132,13 @@ argument always takes priority over the remembered file.
 
 ## Exporting images
 
-The Fonts and Sprites tabs can export a PNG sheet, and their inspectors can save
-the selected glyph or sprite as a PNG. The Palettes tab exports the current
-virtual or physical palette as a 16×16 swatch image. Use **Show palette** in an
-inspector to jump straight to the palette used by that glyph, sprite or tile.
+The Fonts, Sprites, Vehicles, Tiles and Text tabs can export their current
+sheet, image or preview as PNG or BMP. Font and sprite sheets also offer
+transparent, white, black or magenta backgrounds. Individual glyphs, sprites,
+vehicles and tiles can be saved from their inspectors, and the Palettes tab
+exports the current virtual or physical palette as a PNG swatch image. Use
+**Show palette** in an inspector to jump straight to the palette used by that
+glyph, sprite or tile.
 
 Exports go wherever you choose in the save dialog. They are not part of the
 repository and never modify the `.sty` file.

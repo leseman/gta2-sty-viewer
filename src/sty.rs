@@ -533,6 +533,18 @@ impl StyCarDelta {
     }
 }
 
+/// Combine two pixel bounding boxes into their union.
+fn union_bounds(
+    a: (usize, usize, usize, usize),
+    b: (usize, usize, usize, usize),
+) -> (usize, usize, usize, usize) {
+    let x = a.0.min(b.0);
+    let y = a.1.min(b.1);
+    let right = (a.0 + a.2).max(b.0 + b.2);
+    let bottom = (a.1 + a.3).max(b.1 + b.3);
+    (x, y, right - x, bottom - y)
+}
+
 /// Typical use of the first delta IDs, as documented by the game/community.
 pub fn car_delta_use(id: usize) -> &'static str {
     match id {
@@ -567,6 +579,24 @@ pub fn car_delta_use(id: usize) -> &'static str {
         31 => "right back door #4",
         _ => "unknown",
     }
+}
+
+/// Delta IDs that change the same part of a car and cannot be combined.
+///
+/// A car can only show one state per part, so for example the four left front
+/// door deltas exclude each other while a dent and a door can be combined.
+pub const DELTA_CONFLICT_GROUPS: &[&[usize]] = &[
+    &[7, 8, 9, 10],    // left front doors
+    &[11, 12, 13, 14], // left back doors
+    &[24, 25, 26, 27], // right front doors
+    &[28, 29, 30, 31], // right back doors
+];
+
+/// Whether two delta IDs change the same part and cannot be combined.
+pub fn car_deltas_conflict(first: usize, second: usize) -> bool {
+    DELTA_CONFLICT_GROUPS
+        .iter()
+        .any(|group| group.contains(&first) && group.contains(&second))
 }
 
 /// One variable-length record of the `CARI` section.
@@ -1151,17 +1181,17 @@ impl StyFile {
         self.car_deltas(sprite).len()
     }
 
-    /// Apply one car delta to a sprite.
+    /// Decode a car sprite with one or more deltas applied.
     ///
-    /// With `overlay` the delta is applied to the decoded vehicle sprite.
-    /// Without it the result is cropped to the delta's changed pixels, so a
-    /// small dent can be viewed on its own.
-    pub fn parse_sprite_with_delta(
+    /// The deltas are applied in the given order. With `overlay` the result is
+    /// the whole vehicle, otherwise only the pixels changed by the deltas are
+    /// kept and the image is cropped to their combined bounding box.
+    pub fn parse_sprite_with_deltas(
         &self,
         palettes: &PaletteData,
         sprite_index: usize,
         palette: SpritePalette,
-        delta_id: usize,
+        delta_ids: &[usize],
         overlay: bool,
     ) -> Option<StySprite> {
         let bases = self.sprite_graphic_bases()?;
@@ -1171,10 +1201,14 @@ impl StyFile {
         if local_sprite >= counts[0] as usize {
             return None;
         }
-        let delta = self
-            .car_deltas(local_sprite as u16)
-            .into_iter()
-            .nth(delta_id)?;
+        let deltas = self.car_deltas(local_sprite as u16);
+        let selected: Vec<&StyCarDelta> = delta_ids
+            .iter()
+            .filter_map(|delta_id| deltas.get(*delta_id))
+            .collect();
+        if selected.is_empty() {
+            return self.parse_sprite_with_palette(palettes, sprite_index, palette);
+        }
         let entry = self.sprite_entry(sprite_index)?;
         let virtual_palette = match palette {
             SpritePalette::Own => palettes.sprite_virtual_palette(sprite_index),
@@ -1182,17 +1216,23 @@ impl StyFile {
             _ => return None,
         };
 
-        let base = if overlay {
+        let mut result = if overlay {
             self.parse_sprite_with_palette(palettes, sprite_index, palette)?
         } else {
             StySprite::blank(entry.width, entry.height)
         };
-        let result = base.apply_delta(palettes, virtual_palette, &delta);
+        for delta in &selected {
+            result = result.apply_delta(palettes, virtual_palette, delta);
+        }
 
         if overlay {
             Some(result)
         } else {
-            let (x, y, width, height) = delta.bounds()?;
+            let bounds = selected
+                .iter()
+                .filter_map(|delta| delta.bounds())
+                .reduce(union_bounds)?;
+            let (x, y, width, height) = bounds;
             result.cropped(x, y, width, height)
         }
     }
@@ -1429,6 +1469,18 @@ impl StyFile {
     ) -> Option<StySprite> {
         let sprite = self.font_glyph_sprite_index(font, glyph)?;
         self.parse_sprite(palettes, sprite)
+    }
+
+    /// Decode one glyph sprite using a shared remap palette.
+    pub fn parse_font_glyph_with_palette(
+        &self,
+        palettes: &PaletteData,
+        font: usize,
+        glyph: usize,
+        palette: SpritePalette,
+    ) -> Option<StySprite> {
+        let sprite = self.font_glyph_sprite_index(font, glyph)?;
+        self.parse_sprite_with_palette(palettes, sprite, palette)
     }
 
     /// Decode one 64×64 tile from the `TILE` section using its own palette.
@@ -1974,7 +2026,7 @@ mod tests {
         );
 
         let overlay = sty
-            .parse_sprite_with_delta(&palettes, 0, SpritePalette::Own, 0, true)
+            .parse_sprite_with_deltas(&palettes, 0, SpritePalette::Own, &[0], true)
             .unwrap();
         assert_eq!(overlay.width, 2);
         assert_eq!(
@@ -1983,7 +2035,7 @@ mod tests {
         );
 
         let only = sty
-            .parse_sprite_with_delta(&palettes, 0, SpritePalette::Own, 0, false)
+            .parse_sprite_with_deltas(&palettes, 0, SpritePalette::Own, &[0], false)
             .unwrap();
         assert_eq!((only.width, only.height), (1, 2));
         assert_eq!(only.pixels, [255, 0, 0, 255, 255, 0, 0, 255]);
@@ -2192,5 +2244,144 @@ mod tests {
         truncated.extend_from_slice(b"PPAL");
         truncated.extend_from_slice(&100u32.to_le_bytes());
         assert!(StyFile::parse(&truncated).is_err());
+    }
+
+    #[test]
+    fn delta_conflicts_only_exclude_the_same_car_part() {
+        // Dents, lights and mirrors can be combined with doors.
+        assert!(!car_deltas_conflict(2, 7));
+        assert!(!car_deltas_conflict(4, 11));
+        assert!(!car_deltas_conflict(15, 24));
+        // Front and back doors are separate parts.
+        assert!(!car_deltas_conflict(7, 11));
+        assert!(!car_deltas_conflict(24, 28));
+        // Left and right sides of the car are separate parts.
+        assert!(!car_deltas_conflict(7, 24));
+        // States of the same door exclude each other.
+        assert!(car_deltas_conflict(7, 8));
+        assert!(car_deltas_conflict(11, 14));
+        assert!(car_deltas_conflict(24, 27));
+        assert!(car_deltas_conflict(28, 31));
+    }
+
+    #[test]
+    fn applies_multiple_car_deltas_in_selection_order() {
+        let mut file = Vec::new();
+        file.extend_from_slice(b"GBST");
+        file.extend_from_slice(&700u16.to_le_bytes());
+
+        let mut ppal = vec![0u8; 65536];
+        ppal[256 + 2] = 255; // colour 1: red
+        ppal[512 + 1] = 255; // colour 2: green
+        push_section(&mut file, b"PPAL", &ppal);
+
+        let mut sprb = Vec::new();
+        for count in [1u16, 0, 0, 0, 0, 0] {
+            sprb.extend_from_slice(&count.to_le_bytes());
+        }
+        push_section(&mut file, b"SPRB", &sprb);
+
+        push_section(&mut file, b"PALX", &vec![0u8; 32768]);
+
+        let mut sprg = vec![0u8; 256];
+        sprg[0] = 2; // base pixel is green
+        push_section(&mut file, b"SPRG", &sprg);
+        push_section(&mut file, b"SPRX", &sprite_table_entry(0, 1, 1));
+
+        // Two deltas that both change the same pixel: the first sets it to
+        // red, the second to green.
+        let mut delx = Vec::new();
+        delx.extend_from_slice(&0u16.to_le_bytes());
+        delx.push(2); // two deltas
+        delx.push(0);
+        delx.extend_from_slice(&4u16.to_le_bytes());
+        delx.extend_from_slice(&4u16.to_le_bytes());
+        push_section(&mut file, b"DELX", &delx);
+
+        let mut dels = Vec::new();
+        dels.extend_from_slice(&0u16.to_le_bytes());
+        dels.push(1);
+        dels.push(1); // red
+        dels.extend_from_slice(&0u16.to_le_bytes());
+        dels.push(1);
+        dels.push(2); // green
+        push_section(&mut file, b"DELS", &dels);
+
+        push_section(&mut file, b"PALB", &[0u8; 16]);
+
+        let sty = StyFile::parse(&file).unwrap();
+        let palettes = sty.extract_palette_data().unwrap();
+        assert_eq!(sty.car_delta_count(0), 2);
+
+        let red_then_green = sty
+            .parse_sprite_with_deltas(&palettes, 0, SpritePalette::Own, &[0, 1], true)
+            .unwrap();
+        assert_eq!(red_then_green.pixels, [0, 255, 0, 255]);
+
+        let green_then_red = sty
+            .parse_sprite_with_deltas(&palettes, 0, SpritePalette::Own, &[1, 0], true)
+            .unwrap();
+        assert_eq!(green_then_red.pixels, [255, 0, 0, 255]);
+
+        let only_changed = sty
+            .parse_sprite_with_deltas(&palettes, 0, SpritePalette::Own, &[0, 1], false)
+            .unwrap();
+        assert_eq!((only_changed.width, only_changed.height), (1, 1));
+        assert_eq!(only_changed.pixels, [0, 255, 0, 255]);
+    }
+
+    #[test]
+    fn font_glyphs_can_use_a_shared_font_remap_palette() {
+        let mut file = Vec::new();
+        file.extend_from_slice(b"GBST");
+        file.extend_from_slice(&700u16.to_le_bytes());
+
+        let mut ppal = vec![0u8; 65536];
+        ppal[256 + 2] = 255; // physical 0, colour 1: red
+        ppal[256 + 4 + 1] = 255; // physical 1, colour 1: green
+        push_section(&mut file, b"PPAL", &ppal);
+
+        let mut sprb = Vec::new();
+        for count in [0u16, 0, 0, 0, 0, 1] {
+            sprb.extend_from_slice(&count.to_le_bytes());
+        }
+        push_section(&mut file, b"SPRB", &sprb);
+
+        let mut fonb = Vec::new();
+        fonb.extend_from_slice(&1u16.to_le_bytes());
+        fonb.extend_from_slice(&1u16.to_le_bytes());
+        push_section(&mut file, b"FONB", &fonb);
+
+        // One ordinary sprite palette and one shared font remap palette.
+        let mut palb = Vec::new();
+        for count in [0u16, 1, 0, 0, 0, 0, 0, 1] {
+            palb.extend_from_slice(&count.to_le_bytes());
+        }
+        push_section(&mut file, b"PALB", &palb);
+
+        let mut palx = Vec::new();
+        for physical in [0u16, 1] {
+            palx.extend_from_slice(&physical.to_le_bytes());
+        }
+        push_section(&mut file, b"PALX", &palx);
+
+        let mut sprg = vec![0u8; 256];
+        sprg[0] = 1;
+        push_section(&mut file, b"SPRG", &sprg);
+        push_section(&mut file, b"SPRX", &sprite_table_entry(0, 1, 1));
+
+        let sty = StyFile::parse(&file).unwrap();
+        let palettes = sty.extract_palette_data().unwrap();
+        assert_eq!(palettes.counts[7], 1);
+
+        let own = sty
+            .parse_font_glyph_with_palette(&palettes, 0, 0, SpritePalette::Own)
+            .unwrap();
+        assert_eq!(own.pixels, [255, 0, 0, 255]);
+
+        let remapped = sty
+            .parse_font_glyph_with_palette(&palettes, 0, 0, SpritePalette::FontRemap(0))
+            .unwrap();
+        assert_eq!(remapped.pixels, [0, 255, 0, 255]);
     }
 }

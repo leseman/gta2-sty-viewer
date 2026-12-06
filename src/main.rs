@@ -13,9 +13,10 @@ use eframe::egui::{
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use sty::{
-    car_delta_use, car_model_name, car_rating_name, car_turret, char_for_glyph, spec_material_name,
-    PaletteData, SpritePalette, StyCarDoor, StyCarInfo, StyFile, StyObjectInfo, CAR_INFO_FLAGS,
-    CAR_INFO_FLAGS_2, SPEC_FIRST_GROUP, SPEC_GROUP_COUNT, SPRITE_CATEGORY_LABELS,
+    car_delta_use, car_deltas_conflict, car_model_name, car_rating_name, car_turret,
+    char_for_glyph, spec_material_name, PaletteData, SpritePalette, StyCarDoor, StyCarInfo,
+    StyCarTurret, StyFile, StyObjectInfo, StySprite, CAR_INFO_FLAGS, CAR_INFO_FLAGS_2,
+    SPEC_FIRST_GROUP, SPEC_GROUP_COUNT, SPRITE_CATEGORY_LABELS,
 };
 
 const GLYPH_CELL: f32 = 84.0;
@@ -206,10 +207,11 @@ struct ViewState {
     tab: Tab,
     selected_font: usize,
     selected_glyph: usize,
+    font_remap: Option<u8>,
     selected_sprite: usize,
     sprite_category_filter: Option<usize>,
     selected_vehicle: usize,
-    vehicle_delta: Option<usize>,
+    vehicle_deltas: Vec<usize>,
     vehicle_filter: VehicleFilter,
     selected_tile: usize,
     tile_group_filter: Option<u8>,
@@ -230,21 +232,22 @@ struct App {
     tab: Tab,
     selected_font: usize,
     selected_glyph: usize,
+    font_remap: Option<u8>,
     zoom: f32,
     hide_empty: bool,
-    glyph_textures: HashMap<(usize, usize), TextureHandle>,
+    glyph_textures: HashMap<(usize, usize, Option<u8>), TextureHandle>,
     glyph_visibility: HashMap<(usize, usize), bool>,
     selected_sprite: usize,
     sprite_zoom: f32,
     sprite_category_filter: Option<usize>,
     sprite_textures: HashMap<(usize, SpritePalette), TextureHandle>,
-    vehicle_delta_textures: HashMap<(usize, SpritePalette, usize, bool), TextureHandle>,
+    vehicle_delta_textures: HashMap<(usize, SpritePalette, Vec<usize>, bool), TextureHandle>,
     sprite_palette: SpritePalette,
     car_infos: Vec<StyCarInfo>,
     object_infos: Vec<StyObjectInfo>,
     selected_vehicle: usize,
     vehicle_zoom: f32,
-    vehicle_delta: Option<usize>,
+    vehicle_deltas: Vec<usize>,
     vehicle_filter: VehicleFilter,
     vehicle_delta_overlay: bool,
     vehicle_show_turret: bool,
@@ -291,6 +294,7 @@ impl App {
             tab: Tab::Fonts,
             selected_font: 0,
             selected_glyph: 0,
+            font_remap: None,
             zoom: 3.0,
             hide_empty: false,
             glyph_textures: HashMap::new(),
@@ -305,7 +309,7 @@ impl App {
             object_infos: Vec::new(),
             selected_vehicle: 0,
             vehicle_zoom: 3.0,
-            vehicle_delta: None,
+            vehicle_deltas: Vec::new(),
             vehicle_filter: VehicleFilter::All,
             vehicle_delta_overlay: true,
             vehicle_show_turret: true,
@@ -373,7 +377,8 @@ impl App {
 
                 self.sprite_palette = SpritePalette::Own;
                 self.selected_vehicle = 0;
-                self.vehicle_delta = None;
+                self.vehicle_deltas.clear();
+                self.font_remap = None;
                 self.loaded_path = Some(path);
                 self.error = Some(format!("Could not read {display_path}: {error}"));
                 return;
@@ -403,7 +408,8 @@ impl App {
 
                 self.sprite_palette = SpritePalette::Own;
                 self.selected_vehicle = 0;
-                self.vehicle_delta = None;
+                self.vehicle_deltas.clear();
+                self.font_remap = None;
                 remember_last_path(&path);
                 self.loaded_path = Some(path);
                 self.notice = None;
@@ -442,7 +448,8 @@ impl App {
 
                 self.sprite_palette = SpritePalette::Own;
                 self.selected_vehicle = 0;
-                self.vehicle_delta = None;
+                self.vehicle_deltas.clear();
+                self.font_remap = None;
                 self.loaded_path = Some(path);
                 self.notice = None;
                 self.error = Some(error);
@@ -464,6 +471,7 @@ impl App {
     }
 
     fn export_font_sheet(&mut self, font: usize) {
+        let palette = self.font_palette();
         let items = match (&self.sty, &self.palettes) {
             (Some(sty), Some(palettes)) => sty
                 .fonts()
@@ -471,7 +479,8 @@ impl App {
                 .map(|info| {
                     (0..info.size as usize)
                         .filter_map(|glyph| {
-                            let sprite = sty.parse_font_glyph(palettes, font, glyph)?;
+                            let sprite =
+                                sty.parse_font_glyph_with_palette(palettes, font, glyph, palette)?;
                             sprite.has_visible_pixels().then_some((
                                 sprite.width,
                                 sprite.height,
@@ -489,7 +498,13 @@ impl App {
             return;
         }
 
-        let name = format!("font-{font}-sheet.{}", self.export_format.extension());
+        let name = match self.font_remap {
+            Some(remap) => format!(
+                "font-{font}-remap-{remap}-sheet.{}",
+                self.export_format.extension()
+            ),
+            None => format!("font-{font}-sheet.{}", self.export_format.extension()),
+        };
         let Some(path) = save_image_dialog(&name, "Export font sheet", self.export_format) else {
             return;
         };
@@ -544,9 +559,29 @@ impl App {
         self.report_export(path, result);
     }
 
-    fn export_glyph_png(&mut self, font: usize, glyph: usize) {
+    fn font_palette(&self) -> SpritePalette {
+        self.font_remap
+            .map(SpritePalette::FontRemap)
+            .unwrap_or(SpritePalette::Own)
+    }
+
+    fn validate_font_remap(&mut self) {
+        let count = self
+            .palettes
+            .as_ref()
+            .map(|palettes| palettes.counts[7] as usize)
+            .unwrap_or(0);
+        if self.font_remap.is_some_and(|remap| remap as usize >= count) {
+            self.font_remap = None;
+        }
+    }
+
+    fn export_glyph_image(&mut self, font: usize, glyph: usize) {
+        let palette = self.font_palette();
         let sprite = match (&self.sty, &self.palettes) {
-            (Some(sty), Some(palettes)) => sty.parse_font_glyph(palettes, font, glyph),
+            (Some(sty), Some(palettes)) => {
+                sty.parse_font_glyph_with_palette(palettes, font, glyph, palette)
+            }
             _ => None,
         };
         let Some(sprite) = sprite.filter(|sprite| sprite.has_visible_pixels()) else {
@@ -554,24 +589,32 @@ impl App {
             self.notice = None;
             return;
         };
-        let Some(path) = save_png_dialog(
-            &format!("font-{font}-glyph-{glyph}.png"),
-            "Save glyph image",
-        ) else {
+        let name = match self.font_remap {
+            Some(remap) => format!(
+                "font-{font}-remap-{remap}-glyph-{glyph}.{}",
+                self.export_format.extension()
+            ),
+            None => format!(
+                "font-{font}-glyph-{glyph}.{}",
+                self.export_format.extension()
+            ),
+        };
+        let Some(path) = save_image_dialog(&name, "Save glyph image", self.export_format) else {
             return;
         };
-        let result = write_png(
+        let result = write_image(
             &path,
             sprite.width as u32,
             sprite.height as u32,
             sprite.pixels,
+            self.export_format,
         );
         self.report_export(path, result);
     }
 
-    fn export_sprite_png(&mut self, index: usize) {
+    fn export_sprite_image(&mut self, index: usize, palette: SpritePalette) {
         let sprite = match (&self.sty, &self.palettes) {
-            (Some(sty), Some(palettes)) => sty.parse_sprite(palettes, index),
+            (Some(sty), Some(palettes)) => sty.parse_sprite_with_palette(palettes, index, palette),
             _ => None,
         };
         let Some(sprite) = sprite.filter(|sprite| sprite.has_visible_pixels()) else {
@@ -579,16 +622,137 @@ impl App {
             self.notice = None;
             return;
         };
-        let Some(path) = save_png_dialog(&format!("sprite-{index}.png"), "Save sprite image")
-        else {
+        let Some(path) = save_image_dialog(
+            &format!("sprite-{index}.{}", self.export_format.extension()),
+            "Save sprite image",
+            self.export_format,
+        ) else {
             return;
         };
-        let result = write_png(
+        let result = write_image(
             &path,
             sprite.width as u32,
             sprite.height as u32,
             sprite.pixels,
+            self.export_format,
         );
+        self.report_export(path, result);
+    }
+
+    fn export_tile_image(&mut self, index: usize) {
+        let tile = match (&self.sty, &self.palettes) {
+            (Some(sty), Some(palettes)) => sty.parse_tile(palettes, index),
+            _ => None,
+        };
+        let Some(tile) = tile.filter(|tile| tile.has_visible_pixels()) else {
+            self.error = Some("This tile has no visible pixels to export.".to_string());
+            self.notice = None;
+            return;
+        };
+        let Some(path) = save_image_dialog(
+            &format!("tile-{index}.{}", self.export_format.extension()),
+            "Save tile image",
+            self.export_format,
+        ) else {
+            return;
+        };
+        let result = write_image(
+            &path,
+            tile.width as u32,
+            tile.height as u32,
+            tile.pixels,
+            self.export_format,
+        );
+        self.report_export(path, result);
+    }
+
+    fn export_vehicle_image(&mut self) {
+        let Some(sty) = self.sty.as_ref() else {
+            return;
+        };
+        let Some(info) = self.car_infos.get(self.selected_vehicle).cloned() else {
+            return;
+        };
+        let Some(sprite_index) = sty.car_sprite_index(info.model) else {
+            self.error = Some("This vehicle has no sprite mapping.".to_string());
+            self.notice = None;
+            return;
+        };
+
+        let palette = self.sprite_palette;
+        let deltas = self.vehicle_deltas.clone();
+        let overlay = self.vehicle_delta_overlay;
+        let Some(vehicle) = self.palettes.as_ref().and_then(|palettes| {
+            if deltas.is_empty() {
+                sty.parse_sprite_with_palette(palettes, sprite_index, palette)
+            } else {
+                sty.parse_sprite_with_deltas(palettes, sprite_index, palette, &deltas, overlay)
+            }
+        }) else {
+            self.error = Some("This vehicle image cannot be decoded.".to_string());
+            self.notice = None;
+            return;
+        };
+
+        let show_overlays = deltas.is_empty() || overlay;
+        let turret = if show_overlays && self.vehicle_show_turret {
+            car_turret(info.model).and_then(|turret| {
+                let turret_index = sty.code_object_sprite_index(turret.object_id)?;
+                let turret_sprite = self.palettes.as_ref().and_then(|palettes| {
+                    sty.parse_sprite_with_palette(palettes, turret_index, SpritePalette::Own)
+                })?;
+                Some((turret, turret_sprite))
+            })
+        } else {
+            None
+        };
+        let (width, height, pixels) = compose_vehicle_sprites(&vehicle, turret.as_ref());
+
+        let name = format!(
+            "vehicle-model-{}-sprite-{}.{}",
+            info.model,
+            sprite_index,
+            self.export_format.extension()
+        );
+        let Some(path) = save_image_dialog(&name, "Save vehicle image", self.export_format) else {
+            return;
+        };
+        let result = write_image(&path, width, height, pixels, self.export_format);
+        self.report_export(path, result);
+    }
+
+    fn export_text_preview(&mut self, lines: &[TextLine]) {
+        let palette = self.font_palette();
+        let rendered = match (&self.sty, &self.palettes) {
+            (Some(sty), Some(palettes)) => {
+                render_text_preview(sty, palettes, lines, palette, self.text_alignment)
+            }
+            _ => None,
+        };
+        let Some((width, height, mut pixels)) = rendered else {
+            self.error = Some("The text preview has no visible content to export.".to_string());
+            self.notice = None;
+            return;
+        };
+
+        apply_sheet_background(&mut pixels, self.sheet_background, self.export_format);
+        let name = match self.font_remap {
+            Some(remap) => format!(
+                "text-font-{}-remap-{}.{}",
+                self.selected_font,
+                remap,
+                self.export_format.extension()
+            ),
+            None => format!(
+                "text-font-{}.{}",
+                self.selected_font,
+                self.export_format.extension()
+            ),
+        };
+        let Some(path) = save_image_dialog(&name, "Save text preview", self.export_format) else {
+            return;
+        };
+        let result = write_image(&path, width, height, pixels, self.export_format);
         self.report_export(path, result);
     }
 
@@ -635,22 +799,28 @@ impl App {
         ctx: &egui::Context,
         font: usize,
         glyph: usize,
+        remap: Option<u8>,
     ) -> Option<TextureHandle> {
-        let key = (font, glyph);
+        let key = (font, glyph, remap);
         if let Some(texture) = self.glyph_textures.get(&key) {
             return Some(texture.clone());
         }
 
-        let sprite = self
-            .sty
-            .as_ref()?
-            .parse_font_glyph(self.palettes.as_ref()?, font, glyph)?;
+        let palette = remap
+            .map(SpritePalette::FontRemap)
+            .unwrap_or(SpritePalette::Own);
+        let sprite = self.sty.as_ref()?.parse_font_glyph_with_palette(
+            self.palettes.as_ref()?,
+            font,
+            glyph,
+            palette,
+        )?;
         let image = ColorImage::from_rgba_unmultiplied(
             [sprite.width as usize, sprite.height as usize],
             &sprite.pixels,
         );
         let texture = ctx.load_texture(
-            format!("glyph-{font}-{glyph}"),
+            format!("glyph-{font}-{glyph}-{remap:?}"),
             image,
             TextureOptions::NEAREST,
         );
@@ -695,19 +865,19 @@ impl App {
         ctx: &egui::Context,
         index: usize,
         palette: SpritePalette,
-        delta_id: usize,
+        deltas: &[usize],
         overlay: bool,
     ) -> Option<TextureHandle> {
-        let key = (index, palette, delta_id, overlay);
+        let key = (index, palette, deltas.to_vec(), overlay);
         if let Some(texture) = self.vehicle_delta_textures.get(&key) {
             return Some(texture.clone());
         }
 
-        let sprite = self.sty.as_ref()?.parse_sprite_with_delta(
+        let sprite = self.sty.as_ref()?.parse_sprite_with_deltas(
             self.palettes.as_ref()?,
             index,
             palette,
-            delta_id,
+            deltas,
             overlay,
         )?;
         if !sprite.has_visible_pixels() {
@@ -718,7 +888,7 @@ impl App {
             &sprite.pixels,
         );
         let texture = ctx.load_texture(
-            format!("vehicle-delta-{index}-{palette:?}-{delta_id}-{overlay}"),
+            format!("vehicle-delta-{index}-{palette:?}-{deltas:?}-{overlay}"),
             image,
             TextureOptions::NEAREST,
         );
@@ -869,6 +1039,7 @@ impl App {
     }
 
     fn fonts_tab(&mut self, ctx: &egui::Context) {
+        self.validate_font_remap();
         egui::SidePanel::left("font-list")
             .resizable(true)
             .default_width(190.0)
@@ -960,6 +1131,14 @@ impl App {
                 self.export_font_sheet(font_index);
             }
         });
+        ui.horizontal_wrapped(|ui| {
+            ui.strong("Palette");
+            if let Some(palettes) = self.palettes.as_ref() {
+                font_remap_controls(ui, palettes, &mut self.font_remap);
+            } else {
+                ui.label("No palette data");
+            }
+        });
         ui.label("Click a glyph to inspect it. Checkerboard = transparency.");
         ui.add_space(4.0);
 
@@ -991,6 +1170,7 @@ impl App {
 
     fn glyph_cell(&mut self, ui: &mut egui::Ui, glyph: usize) {
         let font = self.selected_font;
+        let remap = self.font_remap;
         let entry = self
             .sty
             .as_ref()
@@ -1004,7 +1184,7 @@ impl App {
 
             match entry {
                 Some(entry) if !entry.is_empty() && visible => {
-                    if let Some(texture) = self.ensure_glyph_texture(ui.ctx(), font, glyph) {
+                    if let Some(texture) = self.ensure_glyph_texture(ui.ctx(), font, glyph, remap) {
                         let scale = fit_scale(
                             entry.width as f32,
                             entry.height as f32,
@@ -1077,28 +1257,31 @@ impl App {
 
             let font_index = self.selected_font;
             let glyph = self.selected_glyph;
+            let remap = self.font_remap;
+            let palette = remap
+                .map(SpritePalette::FontRemap)
+                .unwrap_or(SpritePalette::Own);
             let char_label = glyph_label(glyph);
             let sprite_index = sty.font_glyph_sprite_index(font_index, glyph);
             let entry = sprite_index.and_then(|index| sty.sprite_entry(index));
-            let virtual_palette = sprite_index.and_then(|index| {
-                self.palettes
-                    .as_ref()
-                    .map(|palettes| palettes.sprite_base().wrapping_add(index as u16))
+            let virtual_palette = self.palettes.as_ref().and_then(|palettes| match remap {
+                Some(remap) => Some(palettes.font_remap_virtual_palette(remap)),
+                None => sprite_index.map(|index| palettes.sprite_base().wrapping_add(index as u16)),
             });
             let physical_palette = virtual_palette.and_then(|virtual_palette| {
                 self.palettes
                     .as_ref()
                     .and_then(|palettes| palettes.physical_palette(virtual_palette))
             });
-            let sprite = self
-                .palettes
-                .as_ref()
-                .and_then(|palettes| sty.parse_font_glyph(palettes, font_index, glyph));
+            let sprite = self.palettes.as_ref().and_then(|palettes| {
+                sty.parse_font_glyph_with_palette(palettes, font_index, glyph, palette)
+            });
 
             (
                 font,
                 font_index,
                 glyph,
+                remap,
                 char_label,
                 sprite_index,
                 entry,
@@ -1112,6 +1295,7 @@ impl App {
             font,
             font_index,
             glyph,
+            remap,
             char_label,
             sprite_index,
             entry,
@@ -1135,6 +1319,12 @@ impl App {
                 ui.label("Sprite base");
                 ui.monospace(font.base.to_string());
                 ui.end_row();
+
+                if let Some(remap) = remap {
+                    ui.label("Font remap");
+                    ui.monospace(remap.to_string());
+                    ui.end_row();
+                }
 
                 ui.label("Global sprite");
                 ui.monospace(
@@ -1172,8 +1362,12 @@ impl App {
             });
 
         ui.horizontal(|ui| {
-            if ui.button("Save PNG…").clicked() {
-                self.export_glyph_png(font_index, glyph);
+            export_format_selector(ui, self, "glyph-export-format");
+            if ui
+                .button(format!("Save {}…", self.export_format.label()))
+                .clicked()
+            {
+                self.export_glyph_image(font_index, glyph);
             }
             if let Some(virtual_palette) = virtual_palette {
                 if ui.button("Show palette").clicked() {
@@ -1192,7 +1386,7 @@ impl App {
         ui.add_space(4.0);
 
         if let Some(sprite) = sprite.filter(|sprite| sprite.has_visible_pixels()) {
-            if let Some(texture) = self.ensure_glyph_texture(ui.ctx(), font_index, glyph) {
+            if let Some(texture) = self.ensure_glyph_texture(ui.ctx(), font_index, glyph, remap) {
                 let max_zoom =
                     ((ui.available_width() - 20.0) / sprite.width.max(1) as f32).max(1.0);
                 let zoom = self.zoom.min(max_zoom);
@@ -1657,8 +1851,7 @@ impl App {
                             let palette = remap_palette(count_index, remap as u8);
                             let selected = sprite_palette == palette;
                             let button = egui::Button::new(
-                                RichText::new(format!("Remap {remap}"))
-                                    .color(text_colour_for(colour)),
+                                RichText::new(remap.to_string()).color(text_colour_for(colour)),
                             )
                             .small()
                             .fill(colour)
@@ -1706,8 +1899,12 @@ impl App {
         }
 
         ui.horizontal(|ui| {
-            if ui.button("Save PNG…").clicked() {
-                self.export_sprite_png(index);
+            export_format_selector(ui, self, "sprite-export-format");
+            if ui
+                .button(format!("Save {}…", self.export_format.label()))
+                .clicked()
+            {
+                self.export_sprite_image(index, self.sprite_palette);
             }
             if let Some(virtual_palette) = virtual_palette {
                 if ui.button("Show palette").clicked() {
@@ -1841,13 +2038,6 @@ impl App {
                     &car_model_label(info.model),
                     &format!("sprite {}", info.sprite),
                 );
-                if recycled[index] {
-                    ui.painter().circle_filled(
-                        response.rect.right_center() + Vec2::new(-10.0, 0.0),
-                        4.0,
-                        Color32::from_rgb(70, 190, 110),
-                    );
-                }
                 let clicked = response.clicked();
                 if recycled[index] {
                     response
@@ -2084,21 +2274,24 @@ impl App {
         ui.separator();
         ui.strong(format!("Deltas ({delta_count})"));
         ui.horizontal_wrapped(|ui| {
-            let default_selected = self.vehicle_delta.is_none();
-            let default_button =
-                egui::Button::new("Default vehicle")
-                    .small()
-                    .stroke(if default_selected {
-                        Stroke::new(2.0_f32, Color32::LIGHT_BLUE)
-                    } else {
-                        Stroke::NONE
-                    });
+            let default_selected = self.vehicle_deltas.is_empty();
+            let default_button = egui::Button::new("Default")
+                .small()
+                .stroke(if default_selected {
+                    Stroke::new(2.0_f32, Color32::LIGHT_BLUE)
+                } else {
+                    Stroke::NONE
+                });
             if ui.add(default_button).clicked() {
-                self.vehicle_delta = None;
+                self.vehicle_deltas.clear();
             }
 
             for delta_id in 0..delta_count {
-                let selected = self.vehicle_delta == Some(delta_id);
+                let selected = self.vehicle_deltas.contains(&delta_id);
+                let conflicts = self
+                    .vehicle_deltas
+                    .iter()
+                    .any(|selected| car_deltas_conflict(*selected, delta_id));
                 let button = egui::Button::new(format!("{delta_id}: {}", car_delta_use(delta_id)))
                     .small()
                     .stroke(if selected {
@@ -2106,18 +2299,25 @@ impl App {
                     } else {
                         Stroke::NONE
                     });
-                if ui.add(button).clicked() {
-                    self.vehicle_delta = Some(delta_id);
+                let mut response = ui.add(button);
+                if selected {
+                    response = response.on_hover_text("Click to remove this delta");
+                } else if conflicts {
+                    response =
+                        response.on_hover_text("Click to replace the conflicting selected delta");
+                }
+                if response.clicked() {
+                    toggle_vehicle_delta(&mut self.vehicle_deltas, delta_id);
                 }
             }
         });
         ui.horizontal(|ui| {
             ui.add_enabled(
-                self.vehicle_delta.is_some(),
+                !self.vehicle_deltas.is_empty(),
                 egui::Checkbox::new(&mut self.vehicle_delta_overlay, "Overlay on car"),
             )
             .on_hover_text(
-                "Show the selected delta on the full vehicle. When off, show only the delta's changed pixels.",
+                "Show the selected deltas on the full vehicle. When off, show only their changed pixels.",
             );
         });
 
@@ -2176,11 +2376,19 @@ impl App {
 
         ui.separator();
         ui.horizontal(|ui| {
-            let _ = sprite_index;
-            if ui.button("Save PNG…").clicked() {
-                self.export_sprite_png(self.selected_sprite);
+            export_format_selector(ui, self, "vehicle-export-format");
+            if ui
+                .button(format!("Save {}…", self.export_format.label()))
+                .clicked()
+            {
+                self.export_vehicle_image();
             }
             if ui.button("Show in Sprites").clicked() {
+                self.sprite_category_filter = None;
+                self.sprite_palette = SpritePalette::Own;
+                if let Some(sprite_index) = sprite_index {
+                    self.selected_sprite = sprite_index;
+                }
                 self.tab = Tab::Sprites;
             }
         });
@@ -2193,7 +2401,7 @@ impl App {
         let index = index.min(self.car_infos.len() - 1);
         self.selected_vehicle = index;
         self.sprite_palette = SpritePalette::Own;
-        self.vehicle_delta = None;
+        self.vehicle_deltas.clear();
         self.vehicle_scroll_to_selected = true;
         if let Some(info) = self.car_infos.get(index) {
             let model = info.model;
@@ -2283,15 +2491,18 @@ impl App {
         if let Some((category, local_palette)) = palette_category {
             ui.label(format!("Palette: {category} {local_palette}"));
         }
-        match self.vehicle_delta {
-            Some(delta_id) => {
-                ui.label(format!("Delta {delta_id}: {}", car_delta_use(delta_id)));
-                if ui.button("Reset to vehicle").clicked() {
-                    self.vehicle_delta = None;
-                }
-            }
-            None => {
-                ui.label("Default vehicle");
+        if self.vehicle_deltas.is_empty() {
+            ui.label("Default vehicle");
+        } else {
+            let labels = self
+                .vehicle_deltas
+                .iter()
+                .map(|delta_id| format!("{delta_id}: {}", car_delta_use(*delta_id)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            ui.label(format!("Deltas: {labels}"));
+            if ui.button("Reset to vehicle").clicked() {
+                self.vehicle_deltas.clear();
             }
         }
         ui.add_space(4.0);
@@ -2305,24 +2516,24 @@ impl App {
             ui.label("This vehicle has no sprite mapping.");
             return;
         };
-        let delta_id = self.vehicle_delta;
-        let show_vehicle_overlays = delta_id.is_none() || self.vehicle_delta_overlay;
-        let sprite = if let Some(delta_id) = delta_id {
-            self.palettes.as_ref().and_then(|palettes| {
-                self.sty.as_ref()?.parse_sprite_with_delta(
-                    palettes,
-                    sprite_index,
-                    self.sprite_palette,
-                    delta_id,
-                    self.vehicle_delta_overlay,
-                )
-            })
-        } else {
+        let deltas = self.vehicle_deltas.clone();
+        let show_vehicle_overlays = deltas.is_empty() || self.vehicle_delta_overlay;
+        let sprite = if deltas.is_empty() {
             self.palettes.as_ref().and_then(|palettes| {
                 self.sty.as_ref()?.parse_sprite_with_palette(
                     palettes,
                     sprite_index,
                     self.sprite_palette,
+                )
+            })
+        } else {
+            self.palettes.as_ref().and_then(|palettes| {
+                self.sty.as_ref()?.parse_sprite_with_deltas(
+                    palettes,
+                    sprite_index,
+                    self.sprite_palette,
+                    &deltas,
+                    self.vehicle_delta_overlay,
                 )
             })
         };
@@ -2331,16 +2542,16 @@ impl App {
             ui.label("This vehicle delta is empty or cannot be decoded.");
             return;
         };
-        let texture = if let Some(delta_id) = delta_id {
+        let texture = if deltas.is_empty() {
+            self.ensure_sprite_texture(ui.ctx(), sprite_index, self.sprite_palette)
+        } else {
             self.ensure_vehicle_delta_texture(
                 ui.ctx(),
                 sprite_index,
                 self.sprite_palette,
-                delta_id,
+                &deltas,
                 self.vehicle_delta_overlay,
             )
-        } else {
-            self.ensure_sprite_texture(ui.ctx(), sprite_index, self.sprite_palette)
         };
         let Some(texture) = texture else {
             ui.add_space(8.0);
@@ -2713,13 +2924,22 @@ impl App {
                 }
             });
 
-        if let Some(virtual_palette) = virtual_palette {
-            if ui.button("Show palette").clicked() {
-                self.palette_mode = PaletteMode::Virtual;
-                self.selected_virtual_palette = virtual_palette;
-                self.tab = Tab::Palettes;
+        ui.horizontal(|ui| {
+            export_format_selector(ui, self, "tile-export-format");
+            if ui
+                .button(format!("Save {}…", self.export_format.label()))
+                .clicked()
+            {
+                self.export_tile_image(index);
             }
-        }
+            if let Some(virtual_palette) = virtual_palette {
+                if ui.button("Show palette").clicked() {
+                    self.palette_mode = PaletteMode::Virtual;
+                    self.selected_virtual_palette = virtual_palette;
+                    self.tab = Tab::Palettes;
+                }
+            }
+        });
 
         ui.separator();
         ui.horizontal(|ui| {
@@ -3107,6 +3327,7 @@ impl App {
     }
 
     fn text_tab(&mut self, ui: &mut egui::Ui) {
+        self.validate_font_remap();
         let fonts = match &self.sty {
             Some(sty) => sty.fonts(),
             None => {
@@ -3156,6 +3377,14 @@ impl App {
             ui.separator();
             ui.checkbox(&mut self.text_uppercase, "Upper case");
             ui.checkbox(&mut self.text_checkerboard, "Checkerboard");
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.strong("Palette");
+            if let Some(palettes) = self.palettes.as_ref() {
+                font_remap_controls(ui, palettes, &mut self.font_remap);
+            } else {
+                ui.label("No palette data");
+            }
         });
 
         let font_space_advance = self
@@ -3242,6 +3471,17 @@ impl App {
         let padding = 16.0;
         let canvas_width = (content_width + padding * 2.0).max(ui.available_width());
         let canvas_height = (content_height + padding * 2.0).max(120.0);
+        let remap = self.font_remap;
+
+        ui.horizontal(|ui| {
+            export_format_controls(ui, self);
+            if ui
+                .button(format!("Export preview {}…", self.export_format.label()))
+                .clicked()
+            {
+                self.export_text_preview(&lines);
+            }
+        });
 
         egui::ScrollArea::both().show(ui, |ui| {
             let (rect, _) =
@@ -3264,7 +3504,7 @@ impl App {
                     match piece {
                         TextPiece::Glyph { font, glyph, size } => {
                             if let Some(texture) =
-                                self.ensure_glyph_texture(ui.ctx(), *font, *glyph)
+                                self.ensure_glyph_texture(ui.ctx(), *font, *glyph, remap)
                             {
                                 let piece_y = y + (line.height - size.y).max(0.0);
                                 let image_rect = Rect::from_min_size(egui::pos2(x, piece_y), *size);
@@ -3697,10 +3937,11 @@ impl App {
             tab: self.tab,
             selected_font: self.selected_font,
             selected_glyph: self.selected_glyph,
+            font_remap: self.font_remap,
             selected_sprite: self.selected_sprite,
             sprite_category_filter: self.sprite_category_filter,
             selected_vehicle: self.selected_vehicle,
-            vehicle_delta: self.vehicle_delta,
+            vehicle_deltas: self.vehicle_deltas.clone(),
             vehicle_filter: self.vehicle_filter,
             selected_tile: self.selected_tile,
             tile_group_filter: self.tile_group_filter,
@@ -3715,10 +3956,11 @@ impl App {
         self.tab = state.tab;
         self.selected_font = state.selected_font;
         self.selected_glyph = state.selected_glyph;
+        self.font_remap = state.font_remap;
         self.selected_sprite = state.selected_sprite;
         self.sprite_category_filter = state.sprite_category_filter;
         self.selected_vehicle = state.selected_vehicle;
-        self.vehicle_delta = state.vehicle_delta;
+        self.vehicle_deltas = state.vehicle_deltas.clone();
         self.vehicle_filter = state.vehicle_filter;
         self.selected_tile = state.selected_tile;
         self.tile_group_filter = state.tile_group_filter;
@@ -3977,15 +4219,19 @@ impl eframe::App for App {
 
 const SPRITE_CATEGORIES: [&str; 6] = ["Car", "Ped", "Code object", "Map object", "User", "Font"];
 
-fn export_format_controls(ui: &mut egui::Ui, app: &mut App) {
+fn export_format_selector(ui: &mut egui::Ui, app: &mut App, id: &str) {
     ui.label("Format");
-    egui::ComboBox::from_id_salt("sheet-format")
+    egui::ComboBox::from_id_salt(id)
         .selected_text(app.export_format.label())
         .width(70.0)
         .show_ui(ui, |ui| {
             ui.selectable_value(&mut app.export_format, ExportFormat::Png, "PNG");
             ui.selectable_value(&mut app.export_format, ExportFormat::Bmp, "BMP");
         });
+}
+
+fn export_format_controls(ui: &mut egui::Ui, app: &mut App) {
+    export_format_selector(ui, app, "sheet-format");
 
     ui.label("Background");
     egui::ComboBox::from_id_salt("sheet-background")
@@ -4005,6 +4251,305 @@ fn export_format_controls(ui: &mut egui::Ui, app: &mut App) {
                 "Magenta",
             );
         });
+}
+
+fn font_remap_controls(ui: &mut egui::Ui, palettes: &PaletteData, selected: &mut Option<u8>) {
+    let original_selected = selected.is_none();
+    let original = egui::Button::new("Original")
+        .small()
+        .stroke(if original_selected {
+            Stroke::new(2.0_f32, Color32::LIGHT_BLUE)
+        } else {
+            Stroke::NONE
+        });
+    if ui.add(original).clicked() {
+        *selected = None;
+    }
+
+    let count = palettes.counts[7] as usize;
+    if count == 0 {
+        ui.label("No font remaps");
+        return;
+    }
+
+    for remap in 0..count {
+        let virtual_palette = palettes.font_remap_virtual_palette(remap as u8);
+        let colour = palette_preview_colour(palettes, virtual_palette);
+        let is_selected = *selected == Some(remap as u8);
+        let button =
+            egui::Button::new(RichText::new(remap.to_string()).color(text_colour_for(colour)))
+                .small()
+                .fill(colour)
+                .stroke(if is_selected {
+                    Stroke::new(2.0_f32, Color32::LIGHT_BLUE)
+                } else {
+                    Stroke::NONE
+                });
+        if ui.add(button).clicked() {
+            *selected = Some(remap as u8);
+        }
+    }
+}
+
+fn toggle_vehicle_delta(selected: &mut Vec<usize>, delta_id: usize) {
+    if let Some(position) = selected.iter().position(|selected| *selected == delta_id) {
+        selected.remove(position);
+        return;
+    }
+
+    selected.retain(|selected| !car_deltas_conflict(*selected, delta_id));
+    selected.push(delta_id);
+}
+
+fn blend_pixel(destination: &mut [u8], source: &[u8]) {
+    let source_alpha = u32::from(source[3]);
+    if source_alpha == 0 {
+        return;
+    }
+    if source_alpha == 255 {
+        destination.copy_from_slice(source);
+        return;
+    }
+
+    let destination_alpha = u32::from(destination[3]);
+    let inverse = 255 - source_alpha;
+    let output_alpha = source_alpha + destination_alpha * inverse / 255;
+    if output_alpha == 0 {
+        destination.fill(0);
+        return;
+    }
+    for channel in 0..3 {
+        let source_value = u32::from(source[channel]) * source_alpha;
+        let destination_value = u32::from(destination[channel]) * destination_alpha * inverse / 255;
+        destination[channel] = ((source_value + destination_value) / output_alpha) as u8;
+    }
+    destination[3] = output_alpha as u8;
+}
+
+struct Canvas {
+    width: u32,
+    height: u32,
+    pixels: Vec<u8>,
+}
+
+impl Canvas {
+    fn new(width: u32, height: u32) -> Self {
+        Self {
+            width,
+            height,
+            pixels: vec![0u8; width as usize * height as usize * 4],
+        }
+    }
+
+    fn draw_sprite(&mut self, sprite: &StySprite, x: i64, y: i64) {
+        for source_y in 0..sprite.height as i64 {
+            let destination_y = y + source_y;
+            if destination_y < 0 || destination_y >= self.height as i64 {
+                continue;
+            }
+            for source_x in 0..sprite.width as i64 {
+                let destination_x = x + source_x;
+                if destination_x < 0 || destination_x >= self.width as i64 {
+                    continue;
+                }
+                let source_offset =
+                    ((source_y as usize * sprite.width as usize) + source_x as usize) * 4;
+                let destination_offset =
+                    ((destination_y as usize * self.width as usize) + destination_x as usize) * 4;
+                blend_pixel(
+                    &mut self.pixels[destination_offset..destination_offset + 4],
+                    &sprite.pixels[source_offset..source_offset + 4],
+                );
+            }
+        }
+    }
+
+    fn draw_scaled_sprite(
+        &mut self,
+        sprite: &StySprite,
+        x: i64,
+        y: i64,
+        target_width: u32,
+        target_height: u32,
+    ) {
+        if target_width == 0 || target_height == 0 || sprite.width == 0 || sprite.height == 0 {
+            return;
+        }
+        for target_y in 0..target_height {
+            let source_y = (target_y as usize * sprite.height as usize / target_height as usize)
+                .min(sprite.height as usize - 1);
+            let destination_y = y + target_y as i64;
+            if destination_y < 0 || destination_y >= self.height as i64 {
+                continue;
+            }
+            for target_x in 0..target_width {
+                let source_x = (target_x as usize * sprite.width as usize / target_width as usize)
+                    .min(sprite.width as usize - 1);
+                let destination_x = x + target_x as i64;
+                if destination_x < 0 || destination_x >= self.width as i64 {
+                    continue;
+                }
+                let source_offset = (source_y * sprite.width as usize + source_x) * 4;
+                let destination_offset =
+                    ((destination_y as usize * self.width as usize) + destination_x as usize) * 4;
+                blend_pixel(
+                    &mut self.pixels[destination_offset..destination_offset + 4],
+                    &sprite.pixels[source_offset..source_offset + 4],
+                );
+            }
+        }
+    }
+
+    fn draw_filled_rect(&mut self, x: i64, y: i64, width: u32, height: u32, colour: [u8; 4]) {
+        for line in 0..height as i64 {
+            let destination_y = y + line;
+            if destination_y < 0 || destination_y >= self.height as i64 {
+                continue;
+            }
+            for column in 0..width as i64 {
+                let destination_x = x + column;
+                if destination_x < 0 || destination_x >= self.width as i64 {
+                    continue;
+                }
+                let offset =
+                    ((destination_y as usize * self.width as usize) + destination_x as usize) * 4;
+                blend_pixel(&mut self.pixels[offset..offset + 4], &colour);
+            }
+        }
+    }
+}
+
+fn rotate_sprite_180(sprite: &StySprite) -> StySprite {
+    let width = sprite.width as usize;
+    let height = sprite.height as usize;
+    let mut pixels = vec![0u8; width * height * 4];
+    for y in 0..height {
+        for x in 0..width {
+            let source = (y * width + x) * 4;
+            let destination = ((height - 1 - y) * width + (width - 1 - x)) * 4;
+            pixels[destination..destination + 4]
+                .copy_from_slice(&sprite.pixels[source..source + 4]);
+        }
+    }
+    StySprite {
+        width: sprite.width,
+        height: sprite.height,
+        pixels,
+    }
+}
+
+fn compose_vehicle_sprites(
+    vehicle: &StySprite,
+    turret: Option<&(&StyCarTurret, StySprite)>,
+) -> (u32, u32, Vec<u8>) {
+    let vehicle_width = vehicle.width as i64;
+    let vehicle_height = vehicle.height as i64;
+    let mut min_x = 0i64;
+    let mut min_y = 0i64;
+    let mut max_x = vehicle_width;
+    let mut max_y = vehicle_height;
+    let mut turret_rect = None;
+
+    if let Some((info, sprite)) = turret {
+        let width = sprite.width as i64;
+        let height = sprite.height as i64;
+        let x = ((vehicle_width - width) as f32 / 2.0 + f32::from(info.x_offset)).floor() as i64;
+        let y = ((vehicle_height - height) as f32 / 2.0 + f32::from(info.y_offset)).floor() as i64;
+        min_x = min_x.min(x);
+        min_y = min_y.min(y);
+        max_x = max_x.max(x + width);
+        max_y = max_y.max(y + height);
+        turret_rect = Some((x, y));
+    }
+
+    let width = (max_x - min_x).max(1) as u32;
+    let height = (max_y - min_y).max(1) as u32;
+    let mut canvas = Canvas::new(width, height);
+    canvas.draw_sprite(vehicle, -min_x, -min_y);
+
+    if let (Some((info, sprite)), Some((x, y))) = (turret, turret_rect) {
+        let rotated;
+        let sprite = if (info.rotation.abs() - std::f32::consts::PI).abs() < 0.01 {
+            rotated = rotate_sprite_180(sprite);
+            &rotated
+        } else {
+            sprite
+        };
+        canvas.draw_sprite(sprite, x - min_x, y - min_y);
+    }
+
+    (canvas.width, canvas.height, canvas.pixels)
+}
+
+fn render_text_preview(
+    sty: &StyFile,
+    palettes: &PaletteData,
+    lines: &[TextLine],
+    palette: SpritePalette,
+    alignment: TextAlignment,
+) -> Option<(u32, u32, Vec<u8>)> {
+    const PADDING: f32 = 16.0;
+
+    let content_width = lines.iter().map(|line| line.width).fold(0.0_f32, f32::max);
+    let content_height = lines.iter().map(|line| line.height).sum::<f32>();
+    if !content_width.is_finite() || !content_height.is_finite() || content_height <= 0.0 {
+        return None;
+    }
+    let width = (content_width + PADDING * 2.0).ceil().max(1.0) as u32;
+    let height = (content_height + PADDING * 2.0).ceil().max(1.0) as u32;
+    if width > 16384 || height > 16384 {
+        return None;
+    }
+
+    let mut canvas = Canvas::new(width, height);
+    let mut drew = false;
+    let mut y = PADDING;
+    for line in lines {
+        let x = match alignment {
+            TextAlignment::Left => PADDING,
+            TextAlignment::Centre => PADDING + (content_width - line.width) / 2.0,
+            TextAlignment::Right => PADDING + content_width - line.width,
+        };
+        let mut piece_x = x;
+        for piece in &line.pieces {
+            match piece {
+                TextPiece::Glyph { font, glyph, size } => {
+                    if let Some(sprite) =
+                        sty.parse_font_glyph_with_palette(palettes, *font, *glyph, palette)
+                    {
+                        if sprite.has_visible_pixels() {
+                            let piece_y = y + (line.height - size.y).max(0.0);
+                            canvas.draw_scaled_sprite(
+                                &sprite,
+                                piece_x.round() as i64,
+                                piece_y.round() as i64,
+                                size.x.round().max(1.0) as u32,
+                                size.y.round().max(1.0) as u32,
+                            );
+                            drew = true;
+                        }
+                    }
+                    piece_x += size.x;
+                }
+                TextPiece::Space { width } => piece_x += width,
+                TextPiece::Fallback { size, .. } => {
+                    let piece_y = y + (line.height - size.y).max(0.0);
+                    canvas.draw_filled_rect(
+                        piece_x.round() as i64,
+                        piece_y.round() as i64,
+                        size.x.round().max(1.0) as u32,
+                        size.y.round().max(1.0) as u32,
+                        [150, 150, 150, 255],
+                    );
+                    drew = true;
+                    piece_x += size.x;
+                }
+            }
+        }
+        y += line.height;
+    }
+
+    drew.then_some((canvas.width, canvas.height, canvas.pixels))
 }
 
 fn tile_source_offset(index: usize) -> usize {
@@ -4838,6 +5383,147 @@ mod ui_tests {
         app.vehicle_filter = VehicleFilter::NotRecycled;
         let _ = ctx.run(egui::RawInput::default(), |ctx| app.vehicles_tab(ctx));
         assert_eq!(app.selected_vehicle, 1);
+    }
+
+    #[test]
+    fn toggling_vehicle_deltas_replaces_conflicting_selection() {
+        let mut selected = Vec::new();
+        toggle_vehicle_delta(&mut selected, 7);
+        assert_eq!(selected, vec![7]);
+
+        // Another state of the same door replaces the current one.
+        toggle_vehicle_delta(&mut selected, 8);
+        assert_eq!(selected, vec![8]);
+
+        // A dent is a different part and can be combined.
+        toggle_vehicle_delta(&mut selected, 2);
+        assert_eq!(selected, vec![8, 2]);
+
+        // Selecting a conflicting door replaces only the door.
+        toggle_vehicle_delta(&mut selected, 7);
+        assert_eq!(selected, vec![2, 7]);
+
+        // Clicking a selected delta removes it.
+        toggle_vehicle_delta(&mut selected, 2);
+        assert_eq!(selected, vec![7]);
+        toggle_vehicle_delta(&mut selected, 7);
+        assert!(selected.is_empty());
+    }
+
+    #[test]
+    fn font_remap_selection_is_validated_against_the_file() {
+        let sty = StyFile::parse(&synthetic_sty()).unwrap();
+        let mut palettes = sty.extract_palette_data().unwrap();
+
+        let mut app = App::new_inner(None, false);
+        app.font_remap = Some(3);
+        app.palettes = Some(palettes.clone());
+        app.validate_font_remap();
+        assert_eq!(app.font_remap, None);
+        assert_eq!(app.font_palette(), SpritePalette::Own);
+
+        palettes.counts[7] = 2;
+        app.palettes = Some(palettes);
+        app.font_remap = Some(1);
+        app.validate_font_remap();
+        assert_eq!(app.font_remap, Some(1));
+        assert_eq!(app.font_palette(), SpritePalette::FontRemap(1));
+
+        app.font_remap = Some(2);
+        app.validate_font_remap();
+        assert_eq!(app.font_remap, None);
+    }
+
+    #[test]
+    fn renders_text_lines_to_a_rgba_image() {
+        let sty = StyFile::parse(&synthetic_sty()).unwrap();
+        let palettes = sty.extract_palette_data().unwrap();
+        let lines = vec![TextLine {
+            pieces: vec![TextPiece::Glyph {
+                font: 0,
+                glyph: 0,
+                size: Vec2::new(4.0, 4.0),
+            }],
+            width: 4.0,
+            height: 4.0,
+        }];
+
+        let (width, height, pixels) = render_text_preview(
+            &sty,
+            &palettes,
+            &lines,
+            SpritePalette::Own,
+            TextAlignment::Left,
+        )
+        .expect("text should render");
+        assert_eq!((width, height), (36, 36));
+        assert_eq!(pixel(&pixels, width, 16, 16), [255, 0, 0, 255]);
+        assert_eq!(pixel(&pixels, width, 0, 0), [0, 0, 0, 0]);
+
+        let fallback = vec![TextLine {
+            pieces: vec![TextPiece::Fallback {
+                text: "?".to_string(),
+                font_id: egui::FontId::proportional(4.0),
+                size: Vec2::new(4.0, 4.0),
+            }],
+            width: 4.0,
+            height: 4.0,
+        }];
+        let (width, _, pixels) = render_text_preview(
+            &sty,
+            &palettes,
+            &fallback,
+            SpritePalette::Own,
+            TextAlignment::Left,
+        )
+        .expect("fallback should render");
+        assert_eq!(pixel(&pixels, width, 18, 18), [150, 150, 150, 255]);
+
+        assert!(render_text_preview(
+            &sty,
+            &palettes,
+            &[TextLine {
+                pieces: Vec::new(),
+                width: 0.0,
+                height: 0.0,
+            }],
+            SpritePalette::Own,
+            TextAlignment::Left,
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn composes_vehicle_and_turret_sprites() {
+        let vehicle = StySprite {
+            width: 2,
+            height: 2,
+            pixels: vec![
+                255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255,
+            ],
+        };
+        let (width, height, pixels) = compose_vehicle_sprites(&vehicle, None);
+        assert_eq!((width, height), (2, 2));
+        assert_eq!(pixels, vehicle.pixels);
+
+        let turret_info = StyCarTurret {
+            model: 17,
+            object_id: 278,
+            x_offset: 0,
+            y_offset: 0,
+            rotation: std::f32::consts::PI,
+        };
+        let turret = StySprite {
+            width: 2,
+            height: 1,
+            pixels: vec![255, 0, 0, 255, 0, 255, 0, 255],
+        };
+        let (width, height, pixels) =
+            compose_vehicle_sprites(&vehicle, Some(&(&turret_info, turret)));
+        assert_eq!((width, height), (2, 2));
+        // The turret is rotated by 180° and drawn over the top-left of the car.
+        assert_eq!(pixel(&pixels, width, 0, 0), [0, 255, 0, 255]);
+        assert_eq!(pixel(&pixels, width, 1, 0), [255, 0, 0, 255]);
     }
 
     #[test]

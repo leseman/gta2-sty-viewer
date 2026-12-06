@@ -1,6 +1,6 @@
 # GTA2 STY Viewer
 
-A small, standalone viewer for GTA2 `.sty` style files. It is aimed at
+A standalone viewer for GTA2 `.sty` style files. It also supports the infamous
 `fstyle.sty`, the frontend style file that generic STY viewers reject because
 it has no tiles, cars or map sections and uses a different font layout.
 
@@ -8,16 +8,15 @@ it has no tiles, cars or map sections and uses a different font layout.
 > and point the viewer at your own `.sty` file. The `.gitignore` deliberately
 > excludes `.sty`, `.gmp`, `.scr`, `.gxt`, audio, movie and other game assets.
 
-## Status
+## Features
 
-The viewer can now:
 
 - load a `.sty` file from the command line, a path field, a native file
   browser, or drag-and-drop;
 - reopen the last successfully loaded file automatically;
 - show the file header, section inventory, sprite ranges, fonts and palette
   summary;
-- list the fonts in a file, including `fstyle.sty`'s 14 fonts;
+- list the fonts in a file;
 - display a font's glyph grid over a transparency checkerboard;
 - inspect a selected glyph's character, sprite index, dimensions, source
   offset, palette and a zoomed preview;
@@ -63,15 +62,7 @@ The viewer can now:
 - export font sheets, sprite sheets, individual glyphs, sprites, vehicles
   (including only the selected deltas), tiles and the text preview as PNG or
   BMP, with transparent, white, black or magenta sheet backgrounds; export
-  palettes as PNG;
-- hide empty glyph slots and handle one-glyph fonts or empty slots without
-  failing;
-- open `fstyle.sty` normally even though it has no `TILE` section.
-
-Planned next:
-
-1. Polish keyboard navigation and the overall UI.
-2. Add more export coverage where useful.
+  palettes as PNG.
 
 ## Requirements
 
@@ -155,7 +146,8 @@ This is a code-only project. Game files are never committed:
 
 ## Credits
 
-The STY format parser was purely developed for research purposes. Most current STY viewers cannot handle the fstyle.sty file format, this one does.
+The STY format parser was purely developed for research purposes. Most current STY viewers cannot
+handle the fstyle.sty file format, this one does.
 
 GTA2 is a trademark of Take-Two Interactive. This is an unofficial
 reverse-engineering and preservation tool and is not affiliated with Rockstar

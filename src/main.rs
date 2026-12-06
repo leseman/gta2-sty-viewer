@@ -951,11 +951,11 @@ impl App {
         visible
     }
 
-    fn toolbar(&mut self, ctx: &egui::Context) {
+    fn toolbar(&mut self, ui: &mut egui::Ui) {
         let mut load_requested = false;
         let mut browse_requested = false;
 
-        egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
+        egui::Panel::top("toolbar").show(ui, |ui| {
             ui.add_space(5.0);
             ui.horizontal(|ui| {
                 ui.label("STY file");
@@ -1038,19 +1038,19 @@ impl App {
         }
     }
 
-    fn fonts_tab(&mut self, ctx: &egui::Context) {
+    fn fonts_tab(&mut self, ui: &mut egui::Ui) {
         self.validate_font_remap();
-        egui::SidePanel::left("font-list")
+        egui::Panel::left("font-list")
             .resizable(true)
-            .default_width(190.0)
-            .show(ctx, |ui| self.font_list(ui));
+            .default_size(190.0)
+            .show(ui, |ui| self.font_list(ui));
 
-        egui::SidePanel::right("glyph-inspector")
+        egui::Panel::right("glyph-inspector")
             .resizable(true)
-            .default_width(320.0)
-            .show(ctx, |ui| self.glyph_inspector(ui));
+            .default_size(320.0)
+            .show(ui, |ui| self.glyph_inspector(ui));
 
-        egui::CentralPanel::default().show(ctx, |ui| self.glyph_grid(ui));
+        egui::CentralPanel::default().show(ui, |ui| self.glyph_grid(ui));
     }
 
     fn font_list(&mut self, ui: &mut egui::Ui) {
@@ -1419,13 +1419,13 @@ impl App {
         }
     }
 
-    fn sprites_tab(&mut self, ctx: &egui::Context) {
-        egui::SidePanel::right("sprite-inspector")
+    fn sprites_tab(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::right("sprite-inspector")
             .resizable(true)
-            .default_width(320.0)
-            .show(ctx, |ui| self.sprite_inspector(ui));
+            .default_size(320.0)
+            .show(ui, |ui| self.sprite_inspector(ui));
 
-        egui::CentralPanel::default().show(ctx, |ui| self.sprite_grid(ui));
+        egui::CentralPanel::default().show(ui, |ui| self.sprite_grid(ui));
     }
 
     fn sprite_grid(&mut self, ui: &mut egui::Ui) {
@@ -1957,20 +1957,20 @@ impl App {
         }
     }
 
-    fn vehicles_tab(&mut self, ctx: &egui::Context) {
-        egui::SidePanel::left("vehicle-list")
+    fn vehicles_tab(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::left("vehicle-list")
             .resizable(true)
-            .default_width(230.0)
-            .show(ctx, |ui| self.vehicle_list(ui));
+            .default_size(230.0)
+            .show(ui, |ui| self.vehicle_list(ui));
 
-        egui::SidePanel::right("vehicle-inspector")
+        egui::Panel::right("vehicle-inspector")
             .resizable(true)
-            .default_width(360.0)
-            .show(ctx, |ui| {
+            .default_size(360.0)
+            .show(ui, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| self.vehicle_inspector(ui));
             });
 
-        egui::CentralPanel::default().show(ctx, |ui| self.vehicle_preview(ui));
+        egui::CentralPanel::default().show(ui, |ui| self.vehicle_preview(ui));
     }
 
     fn vehicle_list(&mut self, ui: &mut egui::Ui) {
@@ -2686,13 +2686,13 @@ impl App {
         }
     }
 
-    fn tiles_tab(&mut self, ctx: &egui::Context) {
-        egui::SidePanel::right("tile-inspector")
+    fn tiles_tab(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::right("tile-inspector")
             .resizable(true)
-            .default_width(320.0)
-            .show(ctx, |ui| self.tile_inspector(ui));
+            .default_size(320.0)
+            .show(ui, |ui| self.tile_inspector(ui));
 
-        egui::CentralPanel::default().show(ctx, |ui| self.tile_grid(ui));
+        egui::CentralPanel::default().show(ui, |ui| self.tile_grid(ui));
     }
 
     fn tile_grid(&mut self, ui: &mut egui::Ui) {
@@ -2978,13 +2978,13 @@ impl App {
         }
     }
 
-    fn palettes_tab(&mut self, ctx: &egui::Context) {
-        egui::SidePanel::right("palette-info")
+    fn palettes_tab(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::right("palette-info")
             .resizable(true)
-            .default_width(300.0)
-            .show(ctx, |ui| self.palette_info(ui));
+            .default_size(300.0)
+            .show(ui, |ui| self.palette_info(ui));
 
-        egui::CentralPanel::default().show(ctx, |ui| self.palette_grid(ui));
+        egui::CentralPanel::default().show(ui, |ui| self.palette_grid(ui));
     }
 
     fn palette_grid(&mut self, ui: &mut egui::Ui) {
@@ -3603,11 +3603,10 @@ impl App {
                 }
 
                 let text = ch.to_string();
-                let size = ui.fonts(|fonts| {
-                    fonts
-                        .layout_no_wrap(text.clone(), fallback_font.clone(), Color32::GRAY)
-                        .size()
-                });
+                let size = ui
+                    .painter()
+                    .layout_no_wrap(text.clone(), fallback_font.clone(), Color32::GRAY)
+                    .size();
                 width += size.x;
                 height = height.max(size.y);
                 pieces.push(TextPiece::Fallback {
@@ -3996,7 +3995,7 @@ impl App {
     }
 
     fn handle_keyboard(&mut self, ctx: &egui::Context) {
-        if ctx.wants_keyboard_input() {
+        if ctx.egui_wants_keyboard_input() {
             return;
         }
 
@@ -4171,13 +4170,13 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let dropped = ctx.input(|input| {
             input
                 .raw
                 .dropped_files
-                .iter()
-                .find_map(|file| file.path.clone())
+                .first()
+                .map(|file| file.path().to_path_buf())
         });
         if let Some(path) = dropped {
             self.load_path(path);
@@ -4188,19 +4187,22 @@ impl eframe::App for App {
         }
 
         self.handle_keyboard(ctx);
-        self.toolbar(ctx);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.toolbar(ui);
 
         match self.tab {
-            Tab::Fonts => self.fonts_tab(ctx),
-            Tab::Sprites => self.sprites_tab(ctx),
-            Tab::Vehicles => self.vehicles_tab(ctx),
-            Tab::Tiles => self.tiles_tab(ctx),
-            Tab::Palettes => self.palettes_tab(ctx),
+            Tab::Fonts => self.fonts_tab(ui),
+            Tab::Sprites => self.sprites_tab(ui),
+            Tab::Vehicles => self.vehicles_tab(ui),
+            Tab::Tiles => self.tiles_tab(ui),
+            Tab::Palettes => self.palettes_tab(ui),
             Tab::Text => {
-                egui::CentralPanel::default().show(ctx, |ui| self.text_tab(ui));
+                egui::CentralPanel::default().show(ui, |ui| self.text_tab(ui));
             }
             Tab::Overview => {
-                egui::CentralPanel::default().show(ctx, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
                     egui::ScrollArea::vertical().show(ui, |ui| self.overview(ui));
                 });
             }
@@ -5059,6 +5061,11 @@ fn palette_png(colours: &[[u8; 3]]) -> (u32, u32, Vec<u8>) {
 mod ui_tests {
     use super::*;
 
+    fn run_frame(ctx: &egui::Context, mut add_contents: impl FnMut(&mut egui::Ui)) {
+        ctx.run_ui(egui::RawInput::default(), &mut add_contents)
+            .drop_without_applying_deltas();
+    }
+
     fn push_section(data: &mut Vec<u8>, kind: &[u8; 4], section_data: &[u8]) {
         data.extend_from_slice(kind);
         data.extend_from_slice(&(section_data.len() as u32).to_le_bytes());
@@ -5242,7 +5249,7 @@ mod ui_tests {
         app.selected_tile = 1;
 
         let ctx = egui::Context::default();
-        let _ = ctx.run(egui::RawInput::default(), |ctx| app.tiles_tab(ctx));
+        run_frame(&ctx, |ui| app.tiles_tab(ui));
         assert!(app.tile_textures.contains_key(&1));
     }
 
@@ -5273,8 +5280,8 @@ mod ui_tests {
         app.tile_group_filter = Some(4);
 
         let ctx = egui::Context::default();
-        let _ = ctx.run(egui::RawInput::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| app.tile_grid(ui));
+        run_frame(&ctx, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| app.tile_grid(ui));
         });
         assert_eq!(app.selected_tile, 1);
         assert!(app.tile_textures.contains_key(&1));
@@ -5325,18 +5332,18 @@ mod ui_tests {
 
         let ctx = egui::Context::default();
         app.sprite_palette = SpritePalette::CarRemap(99);
-        let _ = ctx.run(egui::RawInput::default(), |ctx| app.sprites_tab(ctx));
+        run_frame(&ctx, |ui| app.sprites_tab(ui));
         assert_eq!(app.selected_sprite, 1);
         assert_eq!(app.sprite_palette, SpritePalette::Own);
 
         app.sprite_category_filter = Some(3);
-        let _ = ctx.run(egui::RawInput::default(), |ctx| app.sprites_tab(ctx));
+        run_frame(&ctx, |ui| app.sprites_tab(ui));
         assert_eq!(app.selected_sprite, 1);
 
         app.selected_vehicle = 0;
         app.selected_sprite = 0;
         app.tab = Tab::Vehicles;
-        let _ = ctx.run(egui::RawInput::default(), |ctx| app.vehicles_tab(ctx));
+        run_frame(&ctx, |ui| app.vehicles_tab(ui));
         assert_eq!(app.selected_sprite, 0);
     }
 
@@ -5376,12 +5383,12 @@ mod ui_tests {
         app.vehicle_filter = VehicleFilter::Recycled;
         app.selected_vehicle = 0;
         let ctx = egui::Context::default();
-        let _ = ctx.run(egui::RawInput::default(), |ctx| app.vehicles_tab(ctx));
+        run_frame(&ctx, |ui| app.vehicles_tab(ui));
         assert_eq!(app.selected_vehicle, 0);
 
         // Switching to the filter that hides it moves the selection.
         app.vehicle_filter = VehicleFilter::NotRecycled;
-        let _ = ctx.run(egui::RawInput::default(), |ctx| app.vehicles_tab(ctx));
+        run_frame(&ctx, |ui| app.vehicles_tab(ui));
         assert_eq!(app.selected_vehicle, 1);
     }
 
@@ -5548,17 +5555,17 @@ mod ui_tests {
             Tab::Overview,
         ] {
             app.tab = tab;
-            let _ = ctx.run(egui::RawInput::default(), |ctx| match tab {
-                Tab::Fonts => app.fonts_tab(ctx),
-                Tab::Sprites => app.sprites_tab(ctx),
-                Tab::Vehicles => app.vehicles_tab(ctx),
-                Tab::Tiles => app.tiles_tab(ctx),
-                Tab::Palettes => app.palettes_tab(ctx),
+            run_frame(&ctx, |ui| match tab {
+                Tab::Fonts => app.fonts_tab(ui),
+                Tab::Sprites => app.sprites_tab(ui),
+                Tab::Vehicles => app.vehicles_tab(ui),
+                Tab::Tiles => app.tiles_tab(ui),
+                Tab::Palettes => app.palettes_tab(ui),
                 Tab::Text => {
-                    egui::CentralPanel::default().show(ctx, |ui| app.text_tab(ui));
+                    egui::CentralPanel::default().show(ui, |ui| app.text_tab(ui));
                 }
                 Tab::Overview => {
-                    egui::CentralPanel::default().show(ctx, |ui| app.overview(ui));
+                    egui::CentralPanel::default().show(ui, |ui| app.overview(ui));
                 }
             });
         }

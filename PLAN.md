@@ -190,6 +190,27 @@ for this file.
 - [x] Add synthetic tests for delta conflicts, multi-delta decoding, font
       remaps and the text/vehicle render helpers.
 
+### Phase 12 — PlayStation style files (done)
+
+- [x] Detect and parse the PlayStation `BIL.STY`/`STE.STY`/`WIL.STY` layout:
+      a run of tables, an end marker, then sprite pages, palette lines and
+      six tile blocks, with no `GBST` header or chunks.
+- [x] Locate the sprite index table through the mission font's glyph
+      signature and the palette number list by scanning back from it.
+- [x] Normalise PlayStation data to the PC model: sprite categories, sprite
+      index records, fonts, `CARI` records, `SPEC` lists, `RECY`, palettes
+      (15-bit lines converted to the physical palette layout, tile palettes
+      appended) and 32×32 tiles with per-tile palettes.
+- [x] Decode 4-bit pixels (low nibble left), 8-bit car sprites (chosen by
+      their palette), mirrored car halves and 1×1 glyph placeholders.
+- [x] Convert image-based car delta pieces into the PC's changed-pixel runs
+      on car sprites padded symmetrically so open-door pieces fit, keeping
+      every delta control working unchanged.
+- [x] Show the PlayStation table inventory in the overview and format-aware
+      labels; keep `fstyle.sty` and the PC city styles working as before.
+- [x] Test with a synthetic PlayStation file and, when the user points
+      `STY_VIEWER_PS1_DATA` at their own files, against the real ones.
+
 ## Data policy and `.gitignore`
 
 The following are ignored: `/data/`, `*.sty`, `*.gmp`, `*.scr`, `*.gxt`,

@@ -2,7 +2,10 @@
 
 A standalone viewer for GTA2 `.sty` style files. It also supports the infamous
 `fstyle.sty`, the frontend style file that generic STY viewers reject because
-it has no tiles, cars or map sections and uses a different font layout.
+it has no tiles, cars or map sections and uses a different font layout. It
+also opens the PlayStation city styles (`BIL.STY`, `STE.STY` and `WIL.STY`
+from the PS1 discs), whose table layout, 4-bit pixels, mirrored car sprites
+and image-based car deltas differ from the PC files.
 
 > **No game data is included in this repository.** You must own a copy of GTA2
 > and point the viewer at your own `.sty` file. The `.gitignore` deliberately
@@ -24,6 +27,10 @@ it has no tiles, cars or map sections and uses a different font layout.
   offset, palette and zoomed preview for each sprite;
 - browse the 992 city-style tiles in `wil.sty`, `ste.sty` and `bil.sty`, with
   the correct paged tile decoding, per-tile palettes and a zoomed inspector;
+- open the PlayStation city styles (`BIL.STY`, `STE.STY`, `WIL.STY`) as well:
+  their tables, 4-bit pixels, 8-bit mirrored car sprites, 32×32 tiles with
+  their own palettes, per-sprite palettes and image-based car deltas are
+  normalised to the same model as the PC files, so every tab works unchanged;
 - filter tiles by their `SPEC` material, including ungrouped tiles and the
   community material names (`WATER`, `WOOD`, `METAL`, etc.), and see the
   material in the inspector;
@@ -63,6 +70,10 @@ it has no tiles, cars or map sections and uses a different font layout.
   (including only the selected deltas), tiles and the text preview as PNG or
   BMP, with transparent, white, black or magenta sheet backgrounds; export
   palettes as PNG.
+
+A `.sty` file is detected by its layout: PC files start with the `GBST`
+header, PlayStation files are recognised by their end-of-tables marker. The
+tabs, exports, filters and delta controls behave the same for both.
 
 ## Requirements
 

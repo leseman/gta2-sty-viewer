@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use sty::{
     car_delta_use, car_deltas_conflict, car_model_name, car_rating_name, car_turret,
     char_for_glyph, spec_material_name, PaletteData, SpritePalette, StyCarDoor, StyCarInfo,
-    StyCarTurret, StyFile, StyObjectInfo, StySprite, CAR_INFO_FLAGS, CAR_INFO_FLAGS_2,
+    StyCarTurret, StyFile, StyKind, StyObjectInfo, StySprite, CAR_INFO_FLAGS, CAR_INFO_FLAGS_2,
     SPEC_FIRST_GROUP, SPEC_GROUP_COUNT, SPRITE_CATEGORY_LABELS,
 };
 
@@ -1032,7 +1032,7 @@ impl App {
                         format_bytes(self.file_size),
                         self.sty
                             .as_ref()
-                            .map(|sty| format!("GBST v{}", sty.version))
+                            .map(sty_format_label)
                             .unwrap_or_else(|| "not parsed".to_string()),
                     ));
                 }
@@ -2740,7 +2740,7 @@ impl App {
             self.selected_tile = total - 1;
         }
 
-        let has_spec = sty.section(b"SPEC").is_some();
+        let has_spec = !sty.spec_groups().is_empty();
         let mut group_counts = [0usize; SPEC_GROUP_COUNT + 2];
         for index in 0..total {
             let group = self.tile_groups.get(index).copied().unwrap_or(0) as usize;
@@ -2749,9 +2749,12 @@ impl App {
             }
         }
 
+        let (tile_width, tile_height) = sty.tile_size();
         ui.horizontal(|ui| {
             ui.heading("Tiles");
-            ui.label(format!("{total} tiles  •  64 × 64 pixels each"));
+            ui.label(format!(
+                "{total} tiles  •  {tile_width} × {tile_height} pixels each"
+            ));
         });
 
         let mut filter = self.tile_group_filter;
@@ -2880,9 +2883,8 @@ impl App {
                 return;
             }
             let index = self.selected_tile.min(total - 1);
-            let surface_group = sty
-                .section(b"SPEC")
-                .map(|_| self.tile_groups.get(index).copied().unwrap_or(0));
+            let surface_group = (!sty.spec_groups().is_empty())
+                .then(|| self.tile_groups.get(index).copied().unwrap_or(0));
             let virtual_palette = self
                 .palettes
                 .as_ref()
@@ -2896,6 +2898,7 @@ impl App {
                 .palettes
                 .as_ref()
                 .and_then(|palettes| sty.parse_tile(palettes, index));
+            let (tile_width, tile_height) = sty.tile_size();
             (
                 index,
                 total,
@@ -2903,10 +2906,21 @@ impl App {
                 virtual_palette,
                 physical_palette,
                 tile,
+                tile_width,
+                tile_height,
             )
         };
 
-        let (index, total, surface_group, virtual_palette, physical_palette, tile) = metadata;
+        let (
+            index,
+            total,
+            surface_group,
+            virtual_palette,
+            physical_palette,
+            tile,
+            tile_width,
+            tile_height,
+        ) = metadata;
         ui.label(RichText::new(format!("Tile {index}")).heading());
         ui.add_space(4.0);
 
@@ -2919,7 +2933,7 @@ impl App {
                 ui.end_row();
 
                 ui.label("Size");
-                ui.monospace("64 × 64");
+                ui.monospace(format!("{tile_width} × {tile_height}"));
                 ui.end_row();
 
                 if let Some(group) = surface_group {
@@ -2998,7 +3012,9 @@ impl App {
                     StrokeKind::Outside,
                 );
                 ui.add_space(4.0);
-                ui.label(format!("64 × 64 pixels, shown at {zoom:.1}×"));
+                ui.label(format!(
+                    "{tile_width} × {tile_height} pixels, shown at {zoom:.1}×"
+                ));
             }
         } else {
             ui.add_space(8.0);
@@ -3679,16 +3695,24 @@ impl App {
                     );
                     ui.end_row();
 
-                    ui.label("Version");
-                    ui.monospace(format!("GBST v{}", sty.version));
+                    ui.label("Format");
+                    ui.monospace(sty_format_label(sty));
                     ui.end_row();
 
                     ui.label("File size");
                     ui.monospace(format_bytes(self.file_size));
                     ui.end_row();
 
-                    ui.label("Sections");
-                    ui.monospace(sty.sections.len().to_string());
+                    ui.label(if sty.kind() == StyKind::PlayStation {
+                        "Tables"
+                    } else {
+                        "Sections"
+                    });
+                    ui.monospace(if sty.kind() == StyKind::PlayStation {
+                        sty.table_summary()
+                    } else {
+                        sty.sections.len().to_string()
+                    });
                     ui.end_row();
 
                     ui.label("Sprite entries");
@@ -3730,6 +3754,36 @@ impl App {
 
         ui.add_space(8.0);
         ui.separator();
+        if sty.kind() == StyKind::PlayStation {
+            let tables = playstation_table_rows(sty);
+            ui.heading("Tables");
+            ui.add_space(4.0);
+            egui::Grid::new("playstation-tables")
+                .num_columns(2)
+                .striped(true)
+                .spacing([20.0, 4.0])
+                .show(ui, |ui| {
+                    ui.strong("Table");
+                    ui.strong("Contents");
+                    ui.end_row();
+                    for (name, contents) in tables {
+                        ui.monospace(name);
+                        ui.monospace(contents);
+                        ui.end_row();
+                    }
+                });
+
+            ui.add_space(8.0);
+            ui.separator();
+            ui.label(
+                "This is a PlayStation city style file (BIL.STY, STE.STY or WIL.STY from \
+                 the PS1 discs). It has no GBST header and no chunks; the viewer reads its \
+                 tables and normalises them to the PC model. Tiles are 32 × 32 and the \
+                 front-end menu font of fstyle.sty is not part of these files.",
+            );
+            return;
+        }
+
         let sections_left = |ui: &mut egui::Ui| {
             ui.heading("Sections");
             ui.add_space(4.0);
@@ -4248,6 +4302,67 @@ impl eframe::App for App {
 }
 
 const SPRITE_CATEGORIES: [&str; 6] = ["Car", "Ped", "Code object", "Map object", "User", "Font"];
+
+/// The one-line format description shown in the toolbar and overview.
+fn sty_format_label(sty: &StyFile) -> String {
+    match sty.kind() {
+        StyKind::Pc => format!("GBST v{}", sty.version),
+        StyKind::PlayStation => "PlayStation".to_string(),
+    }
+}
+
+/// The table inventory rows of a PlayStation style file, for the overview.
+fn playstation_table_rows(sty: &StyFile) -> Vec<(String, String)> {
+    let mut rows = Vec::new();
+    if let Some(counts) = sty.sprite_graphic_counts() {
+        let total: u16 = counts.iter().sum();
+        rows.push((
+            "Sprite counts".to_string(),
+            format!("6 categories, {total} sprites"),
+        ));
+    }
+    rows.push((
+        "Font table".to_string(),
+        format!("{} fonts", sty.fonts().len()),
+    ));
+    let material_tiles: usize = sty.spec_groups().iter().map(|group| group.len()).sum();
+    rows.push((
+        "Materials".to_string(),
+        format!("9 lists, {material_tiles} tiles"),
+    ));
+    rows.push((
+        "Recycled models".to_string(),
+        format!("{} models", sty.recycled_car_models().len()),
+    ));
+    rows.push((
+        "Sprite index".to_string(),
+        format!("{} entries", sty.sprite_index_count()),
+    ));
+    if let Some(pieces) = sty.delta_piece_count() {
+        rows.push(("Delta pieces".to_string(), format!("{pieces} pieces")));
+    }
+    rows.push((
+        "Car info".to_string(),
+        format!("{} cars", sty.car_infos().len()),
+    ));
+    if let Some(palettes) = sty.extract_palette_data() {
+        let tile_palettes = sty.tile_count();
+        rows.push((
+            "Palettes".to_string(),
+            format!(
+                "{} palettes, plus {} tile palettes",
+                palettes.physical_palette_count() - tile_palettes,
+                tile_palettes
+            ),
+        ));
+    }
+    let (width, height) = sty.tile_size();
+    rows.push((
+        "Tiles".to_string(),
+        format!("{} tiles of {width} × {height} pixels", sty.tile_count()),
+    ));
+    rows
+}
 
 fn export_format_selector(ui: &mut egui::Ui, app: &mut App, id: &str) {
     ui.label("Format");
@@ -5594,6 +5709,48 @@ mod ui_tests {
         let mut app = App::new_inner(None, false);
         app.file_size = data.len();
         app.palettes = sty.extract_palette_data();
+        app.sty = Some(sty);
+        app.preview_text = "! !\n!?".to_string();
+
+        let ctx = egui::Context::default();
+        for tab in [
+            Tab::Fonts,
+            Tab::Sprites,
+            Tab::Vehicles,
+            Tab::Tiles,
+            Tab::Palettes,
+            Tab::Text,
+            Tab::Overview,
+        ] {
+            app.tab = tab;
+            run_frame(&ctx, |ui| match tab {
+                Tab::Fonts => app.fonts_tab(ui),
+                Tab::Sprites => app.sprites_tab(ui),
+                Tab::Vehicles => app.vehicles_tab(ui),
+                Tab::Tiles => app.tiles_tab(ui),
+                Tab::Palettes => app.palettes_tab(ui),
+                Tab::Text => {
+                    egui::CentralPanel::default().show(ui, |ui| app.text_tab(ui));
+                }
+                Tab::Overview => {
+                    egui::CentralPanel::default().show(ui, |ui| app.overview(ui));
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn every_tab_renders_with_playstation_data() {
+        let data = sty::synthetic_ps1();
+        let sty = StyFile::parse(&data).unwrap();
+        assert_eq!(sty.kind(), StyKind::PlayStation);
+
+        let mut app = App::new_inner(None, false);
+        app.file_size = data.len();
+        app.palettes = sty.extract_palette_data();
+        app.car_infos = sty.car_infos();
+        app.object_infos = sty.object_infos();
+        app.tile_groups = sty.tile_groups();
         app.sty = Some(sty);
         app.preview_text = "! !\n!?".to_string();
 

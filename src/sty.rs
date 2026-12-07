@@ -6,16 +6,29 @@
 //! them or the other city-only sections (`SPEC`, `CARI`, ...) to be present,
 //! so the frontend file `fstyle.sty` remains fully supported.
 //!
-//! File layout:
+//! Two file layouts are supported:
+//!
+//! PC files (`StyKind::Pc`):
 //!
 //! ```text
 //! header:  "GBST" (4 bytes) + version (u16 little-endian)
 //! section: type (4 bytes) + size (u32 little-endian) + data (size bytes)
 //! ```
 //!
-//! Sprite pixels are 8-bit indices into a virtual palette. `PALB` stores
-//! palette counts, `PALX` maps virtual palettes to physical palettes and
-//! `PPAL` stores the physical palettes as BGRA columns in 64 KiB pages.
+//! PlayStation files (`StyKind::PlayStation`, `BIL.STY`/`STE.STY`/`WIL.STY` on
+//! the PS1 discs) have no header and no chunks: a run of tables, an end
+//! marker, then the pixel data, all little-endian. The tables are normalised
+//! into the same model the PC parser derives from its sections, so the rest
+//! of the viewer is format-agnostic. Sprite pixels are 4-bit (two pixels per
+//! byte, low nibble left) except 8-bit car sprites; cars normally store only
+//! their left half and are mirrored, and their deltas are small images that
+//! are converted to the PC's changed-pixel runs on a padded car sprite.
+//!
+//! Sprite pixels are indices into a palette. On PC, `PALB` stores palette
+//! counts, `PALX` maps virtual palettes to physical palettes and `PPAL`
+//! stores the physical palettes as BGRA columns in 64 KiB pages. On
+//! PlayStation, every sprite names its palette directly and the palette
+//! lines sit before the tile data as 256-entry 15-bit colours.
 
 const TILE_WIDTH: usize = 64;
 const TILE_HEIGHT: usize = 64;
@@ -23,6 +36,31 @@ const TILE_PAGE_SIZE: usize = 256 * 256;
 const TILES_PER_PAGE: usize = 16;
 const MAX_TILE_COUNT: usize = 992;
 const TILE_ID_COUNT: usize = 1024;
+
+/// PlayStation sprite pages are 64 KiB, 256 bytes by 256 rows.
+const PSX_PAGE_SIZE: usize = 0x10000;
+/// PlayStation tile blocks: 6 blocks of 0x8800 bytes end every PS1 file.
+const PSX_TILE_BLOCKS: usize = 6;
+const PSX_TILE_BLOCK_SIZE: usize = 0x8800;
+const PSX_TILES_PER_BLOCK: usize = 64;
+const PSX_TILE_SIZE: usize = 32;
+/// Each PlayStation palette line holds 256 15-bit colours (512 bytes).
+const PSX_PALETTE_SIZE: usize = 0x200;
+/// The car-remap count declared by the PlayStation car info header.
+const PSX_CAR_REMAP_COUNT: usize = 37;
+/// The '!', '"' and '$' records of the mission font (bytes `w`, `h`,
+/// `w_pixels`, `flags`), which are identical in all three cities and anchor
+/// the sprite index table.
+const PSX_FONT1_SIGNATURE: [[u8; 4]; 3] = [[2, 16, 3, 0], [3, 16, 5, 0], [3, 16, 6, 0]];
+
+/// Which file layout a parsed STY file uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StyKind {
+    /// PC `GBST` chunked file.
+    Pc,
+    /// PlayStation table file (`BIL.STY`, `STE.STY` or `WIL.STY`).
+    PlayStation,
+}
 
 /// The blank glyph whose sprite width is used as the space advance.
 pub const FONT_SPACE_GLYPH: usize = 77;
@@ -822,20 +860,130 @@ pub struct StyObjectInfo {
     pub sprites: u8,
 }
 
+/// Geometry of one PlayStation sprite record.
+///
+/// Sprite and car-delta-piece records share the same 8-byte format: a `u32`
+/// address (`page << 16 | y << 8 | x`, in bytes), the row width in bytes, the
+/// height, the pixel width for odd 4-bit sprites (`0` means twice the byte
+/// width) and flags (bit 0: only the left half is stored, mirrored).
+#[derive(Debug, Clone, Copy)]
+struct PsxSource {
+    /// Offset of the first stored pixel row within the page data.
+    data_ptr: usize,
+    /// Stored bytes per row.
+    row_bytes: u16,
+    /// Stored pixels per row, before mirroring and padding.
+    stored_width: u16,
+    /// Final width in pixels, including mirroring and delta padding.
+    width: u16,
+    height: u16,
+    /// Leading transparent padding added around car sprites for deltas.
+    pad_x: u16,
+    pad_y: u16,
+    /// Two 4-bit pixels per byte, low nibble left.
+    four_bit: bool,
+    /// The stored image is the left half; the right half mirrors it.
+    mirror: bool,
+}
+
+/// The parsed tables of a PlayStation STY file.
+#[derive(Debug, Clone)]
+struct PsxTables {
+    sprite_counts: [u16; 6],
+    /// One record per global sprite, in file order.
+    sources: Vec<PsxSource>,
+    /// The palette number of every sprite, then of every remap (car, ped,
+    /// ...), as listed in the file.
+    palette_numbers: Vec<u16>,
+    /// Palette numbers of the shared car remaps (the first 37 remap entries).
+    car_remaps: Vec<u16>,
+    /// Palette numbers of the shared ped remaps (up to where the car remaps
+    /// repeat).
+    ped_remaps: Vec<u16>,
+    /// Raw 15-bit colours of every palette line, 256 entries each.
+    palettes: Vec<Vec<u16>>,
+    fonts: Vec<StyFontInfo>,
+    /// Car info records, byte-identical to the PC `CARI` chunk.
+    car_info: Vec<u8>,
+    /// Car deltas converted to PC-style changed-pixel runs on the padded car
+    /// sprites.
+    deltas: Vec<StyCarDelta>,
+    recycled: Vec<u8>,
+    /// The nine zero-terminated tile material lists (`SPEC`).
+    material_groups: Vec<Vec<u16>>,
+    /// The six raw tile blocks (tile pixels plus per-tile palettes).
+    tiles: Vec<u8>,
+    /// The sprite page bytes, from the end-of-tables marker to the tiles.
+    pixel: Vec<u8>,
+    /// The number of car delta piece records.
+    delta_pieces: usize,
+}
+
+impl PsxTables {
+    /// Number of palette lines stored in the file.
+    fn palette_count(&self) -> usize {
+        self.palettes.len()
+    }
+}
+
 /// A parsed STY file.
 #[derive(Debug, Clone)]
 pub struct StyFile {
     pub version: u16,
+    pub kind: StyKind,
     pub sections: Vec<StySection>,
+    psx: Option<PsxTables>,
 }
 
 impl StyFile {
-    /// Parse the STY sections from raw file data.
+    /// Parse a STY file, either the PC chunked layout or the PlayStation
+    /// table layout.
     pub fn parse(data: &[u8]) -> Result<Self, String> {
-        if data.len() < 6 || &data[0..4] != b"GBST" {
-            return Err("Not a valid STY file (missing GBST magic)".to_string());
+        if data.len() >= 6 && &data[0..4] == b"GBST" {
+            Self::parse_pc(data)
+        } else if psx_find_pixel_base(data).is_some() {
+            Self::parse_ps1(data)
+        } else {
+            Err("Not a valid STY file (missing GBST magic)".to_string())
         }
+    }
 
+    /// The file layout of this STY file.
+    pub fn kind(&self) -> StyKind {
+        self.kind
+    }
+
+    /// The pixel dimensions of one tile.
+    pub fn tile_size(&self) -> (u16, u16) {
+        if self.psx.is_some() {
+            (PSX_TILE_SIZE as u16, PSX_TILE_SIZE as u16)
+        } else {
+            (TILE_WIDTH as u16, TILE_HEIGHT as u16)
+        }
+    }
+
+    /// The number of car delta piece records (PlayStation files only).
+    pub fn delta_piece_count(&self) -> Option<usize> {
+        self.psx.as_ref().map(|psx| psx.delta_pieces)
+    }
+
+    /// A compact one-line inventory of the PlayStation table layout, or the
+    /// PC section count.
+    pub fn table_summary(&self) -> String {
+        match &self.psx {
+            Some(psx) => format!(
+                "{} sprites, {} fonts, {} palettes, {} tiles",
+                psx.sources.len(),
+                psx.fonts.len(),
+                psx.palette_count(),
+                psx.tiles.len() / PSX_TILE_BLOCK_SIZE * PSX_TILES_PER_BLOCK,
+            ),
+            None => self.sections.len().to_string(),
+        }
+    }
+
+    /// Parse the PC `GBST` sections from raw file data.
+    fn parse_pc(data: &[u8]) -> Result<Self, String> {
         let version = u16::from_le_bytes([data[4], data[5]]);
         let mut sections = Vec::new();
         let mut offset = 6;
@@ -877,7 +1025,24 @@ impl StyFile {
             offset = end;
         }
 
-        Ok(Self { version, sections })
+        Ok(Self {
+            version,
+            kind: StyKind::Pc,
+            sections,
+            psx: None,
+        })
+    }
+
+    /// Parse a PlayStation STY file: a run of tables, an end marker, then the
+    /// pixel data.
+    fn parse_ps1(data: &[u8]) -> Result<Self, String> {
+        let psx = parse_psx_tables(data)?;
+        Ok(Self {
+            version: 0,
+            kind: StyKind::PlayStation,
+            sections: Vec::new(),
+            psx: Some(psx),
+        })
     }
 
     /// Get the first section of a given type.
@@ -887,8 +1052,22 @@ impl StyFile {
             .find(|section| &section.section_type == section_type)
     }
 
-    /// The palette counts from `PALB`.
+    /// The palette counts from `PALB`, or the PlayStation equivalents.
     pub fn palette_counts(&self) -> Option<[u16; 8]> {
+        if let Some(psx) = &self.psx {
+            let sprite_total: u16 = psx.sprite_counts.iter().sum();
+            return Some([
+                (PSX_TILE_BLOCKS * PSX_TILES_PER_BLOCK) as u16,
+                sprite_total,
+                PSX_CAR_REMAP_COUNT as u16,
+                psx.ped_remaps.len() as u16,
+                0,
+                0,
+                0,
+                0,
+            ]);
+        }
+
         let section = self.section(b"PALB")?;
         let mut counts = [0u16; 8];
         for (index, count) in counts.iter_mut().enumerate() {
@@ -901,8 +1080,13 @@ impl StyFile {
         Some(counts)
     }
 
-    /// Extract `PALB`/`PALX`/`PPAL` palette data.
+    /// Extract `PALB`/`PALX`/`PPAL` palette data, or the PlayStation palette
+    /// tables converted to the same shape.
     pub fn extract_palette_data(&self) -> Option<PaletteData> {
+        if let Some(psx) = &self.psx {
+            return Some(psx_palette_data(psx));
+        }
+
         let counts = self.palette_counts()?;
         let palx = self.section(b"PALX")?;
         let ppal = self.section(b"PPAL")?;
@@ -931,6 +1115,16 @@ impl StyFile {
     ///
     /// The categories are car, ped, code object, map object, user and font.
     pub fn sprite_graphic_bases(&self) -> Option<[u16; 6]> {
+        if let Some(psx) = &self.psx {
+            let mut bases = [0u16; 6];
+            let mut cumulative = 0u16;
+            for (base, count) in bases.iter_mut().zip(psx.sprite_counts) {
+                *base = cumulative;
+                cumulative = cumulative.saturating_add(count);
+            }
+            return Some(bases);
+        }
+
         let section = self.section(b"SPRB")?;
         let mut counts = [0u16; 6];
         for (index, count) in counts.iter_mut().enumerate() {
@@ -952,6 +1146,10 @@ impl StyFile {
 
     /// The six sprite category counts from `SPRB`.
     pub fn sprite_graphic_counts(&self) -> Option<[u16; 6]> {
+        if let Some(psx) = &self.psx {
+            return Some(psx.sprite_counts);
+        }
+
         let section = self.section(b"SPRB")?;
         let mut counts = [0u16; 6];
         for (index, count) in counts.iter_mut().enumerate() {
@@ -976,7 +1174,8 @@ impl StyFile {
         Some(base..base + count)
     }
 
-    /// The variable-length car records of the `CARI` section.
+    /// The variable-length car records of the `CARI` section, or the
+    /// byte-identical PlayStation records.
     ///
     /// A record is 14 fixed bytes, followed by `num_remaps` remap bytes, a
     /// door-count byte and that many two-byte door records. Truncated trailing
@@ -987,79 +1186,12 @@ impl StyFile {
     /// the previous record. The resulting value is local to the car sprite
     /// range of `SPRB`.
     pub fn car_infos(&self) -> Vec<StyCarInfo> {
-        let Some(section) = self.section(b"CARI") else {
-            return Vec::new();
-        };
-        let data = &section.data;
-        let mut infos = Vec::new();
-        let mut offset = 0;
-        let mut total_sprite: u8 = 0;
-        let mut last_car_sprite: u8 = 0;
-
-        while offset + 14 <= data.len() {
-            let model = data[offset];
-            let raw_sprite = data[offset + 1];
-            let collision_width = data[offset + 2];
-            let collision_height = data[offset + 3];
-            let num_remaps = data[offset + 4];
-            let passengers = data[offset + 5];
-            let wreck = data[offset + 6];
-            let rating = data[offset + 7];
-            let front_wheel_offset = data[offset + 8] as i8;
-            let rear_wheel_offset = data[offset + 9] as i8;
-            let front_window_offset = data[offset + 10] as i8;
-            let rear_window_offset = data[offset + 11] as i8;
-            let info_flags = data[offset + 12];
-            let info_flags_2 = data[offset + 13];
-            let remaps_offset = offset + 14;
-            let remaps_end = remaps_offset + num_remaps as usize;
-            if remaps_end >= data.len() {
-                break;
-            }
-            let remaps = data[remaps_offset..remaps_end].to_vec();
-            let num_doors = data[remaps_end];
-            let doors_offset = remaps_end + 1;
-            let doors_end = doors_offset + num_doors as usize * 2;
-            if doors_end > data.len() {
-                break;
-            }
-            let doors = data[doors_offset..doors_end]
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|door| StyCarDoor {
-                    x: door[0] as i8,
-                    y: door[1] as i8,
-                })
-                .collect();
-
-            if raw_sprite != 0 {
-                total_sprite = total_sprite.wrapping_add(last_car_sprite);
-                last_car_sprite = raw_sprite;
-            }
-
-            infos.push(StyCarInfo {
-                model,
-                sprite: total_sprite,
-                collision_width,
-                collision_height,
-                num_remaps,
-                passengers,
-                wreck,
-                rating,
-                front_wheel_offset,
-                rear_wheel_offset,
-                front_window_offset,
-                rear_window_offset,
-                info_flags,
-                info_flags_2,
-                remaps,
-                doors,
-            });
-            offset = doors_end;
+        if let Some(psx) = &self.psx {
+            return parse_cari_records(&psx.car_info);
         }
-
-        infos
+        self.section(b"CARI")
+            .map(|section| parse_cari_records(&section.data))
+            .unwrap_or_default()
     }
 
     /// The car model(s) that use a global sprite index.
@@ -1110,9 +1242,20 @@ impl StyFile {
     /// The delta sets stored for one local car sprite.
     ///
     /// `DELX` groups delta streams by car sprite and `DELS` stores each
-    /// stream as `(offset, length, data)` records. Truncated trailing data is
-    /// ignored rather than treated as a malformed file.
+    /// stream as `(offset, length, data)` records. On PlayStation files the
+    /// delta images have already been converted to the same run format.
+    /// Truncated trailing data is ignored rather than treated as a malformed
+    /// file.
     pub fn car_deltas(&self, sprite: u16) -> Vec<StyCarDelta> {
+        if let Some(psx) = &self.psx {
+            return psx
+                .deltas
+                .iter()
+                .filter(|delta| delta.sprite == sprite)
+                .cloned()
+                .collect();
+        }
+
         let (Some(delta_index), Some(delta_store)) = (self.section(b"DELX"), self.section(b"DELS"))
         else {
             return Vec::new();
@@ -1242,6 +1385,10 @@ impl StyFile {
     /// Entries are single bytes, expected in ascending order, and terminated
     /// by `255`. A missing or malformed section returns the valid prefix.
     pub fn recycled_car_models(&self) -> Vec<u8> {
+        if let Some(psx) = &self.psx {
+            return psx.recycled.clone();
+        }
+
         let Some(section) = self.section(b"RECY") else {
             return Vec::new();
         };
@@ -1258,7 +1405,8 @@ impl StyFile {
         self.recycled_car_models().contains(&model)
     }
 
-    /// The two-byte map-object records of the `OBJI` section.
+    /// The two-byte map-object records of the `OBJI` section. PlayStation
+    /// files have no `OBJI` table and return no records.
     pub fn object_infos(&self) -> Vec<StyObjectInfo> {
         self.section(b"OBJI")
             .map(|section| {
@@ -1315,18 +1463,27 @@ impl StyFile {
         None
     }
 
-    /// Number of entries in the `SPRX` sprite index table.
+    /// Number of entries in the `SPRX` sprite index table, or the
+    /// PlayStation sprite index table.
     pub fn sprite_index_count(&self) -> usize {
+        if let Some(psx) = &self.psx {
+            return psx.sources.len();
+        }
         self.section(b"SPRX")
             .map(|section| section.data.len() / 8)
             .unwrap_or(0)
     }
 
-    /// Number of 64×64 tiles in complete pages of the `TILE` section.
+    /// Number of tiles in complete pages of the `TILE` section, or the 384
+    /// PlayStation tiles.
     ///
-    /// The shipped city styles contain 992 tiles. A missing section, as in
-    /// `fstyle.sty`, or a trailing partial page contributes no entries.
+    /// The shipped PC city styles contain 992 tiles of 64×64. A missing
+    /// section, as in `fstyle.sty`, or a trailing partial page contributes no
+    /// entries.
     pub fn tile_count(&self) -> usize {
+        if let Some(psx) = &self.psx {
+            return psx.tiles.len() / PSX_TILE_BLOCK_SIZE * PSX_TILES_PER_BLOCK;
+        }
         self.section(b"TILE")
             .map(|section| {
                 (section.data.len() / TILE_PAGE_SIZE * TILES_PER_PAGE).min(MAX_TILE_COUNT)
@@ -1340,6 +1497,10 @@ impl StyFile {
     /// sequence of little-endian `u16` tile IDs terminated by zero. A file
     /// without `SPEC`, such as `fstyle.sty`, returns no groups.
     pub fn spec_groups(&self) -> Vec<Vec<u16>> {
+        if let Some(psx) = &self.psx {
+            return psx.material_groups.clone();
+        }
+
         let Some(section) = self.section(b"SPEC") else {
             return Vec::new();
         };
@@ -1374,8 +1535,12 @@ impl StyFile {
         table
     }
 
-    /// The fonts declared by `FONB`.
+    /// The fonts declared by `FONB`, or the PlayStation font table.
     pub fn fonts(&self) -> Vec<StyFontInfo> {
+        if let Some(psx) = &self.psx {
+            return psx.fonts.clone();
+        }
+
         let Some(section) = self.section(b"FONB") else {
             return Vec::new();
         };
@@ -1421,8 +1586,18 @@ impl StyFile {
             .map(|(_, height)| height as f32)
     }
 
-    /// The `SPRX` entry of a global sprite index.
+    /// The `SPRX` entry of a global sprite index, or the PlayStation sprite
+    /// index record.
     pub fn sprite_entry(&self, index: usize) -> Option<SpriteEntry> {
+        if let Some(psx) = &self.psx {
+            let source = psx.sources.get(index)?;
+            return Some(SpriteEntry {
+                data_ptr: source.data_ptr,
+                width: source.width,
+                height: source.height,
+            });
+        }
+
         let sprx = self.section(b"SPRX")?;
         let offset = index.checked_mul(8)?;
         if offset + 8 > sprx.data.len() {
@@ -1492,6 +1667,40 @@ impl StyFile {
         if index >= self.tile_count() {
             return None;
         }
+
+        // PlayStation tiles: 64 blocks of 32×32 4-bit tiles per block, each
+        // with its own 16-colour palette stored after the block's pixels.
+        if let Some(psx) = &self.psx {
+            let colours = palettes.rgb_palette(palettes.tile_virtual_palette(index));
+            let block = index / PSX_TILES_PER_BLOCK;
+            let in_block = index % PSX_TILES_PER_BLOCK;
+            let tile_x = in_block % 8;
+            let tile_y = in_block / 8;
+            let block_base = block * PSX_TILE_BLOCK_SIZE;
+            let mut pixels = vec![0u8; PSX_TILE_SIZE * PSX_TILE_SIZE * 4];
+            for y in 0..PSX_TILE_SIZE {
+                for x in 0..PSX_TILE_SIZE {
+                    let row = block_base + (tile_y * PSX_TILE_SIZE + y) * 128 + tile_x * 16;
+                    let byte = *psx.tiles.get(row + x / 2)?;
+                    let colour_index = usize::from((byte >> ((x & 1) * 4)) & 0x0F);
+                    if colour_index == 0 {
+                        continue;
+                    }
+                    let [red, green, blue] = colours[colour_index];
+                    let destination = (y * PSX_TILE_SIZE + x) * 4;
+                    pixels[destination] = red;
+                    pixels[destination + 1] = green;
+                    pixels[destination + 2] = blue;
+                    pixels[destination + 3] = 255;
+                }
+            }
+            return Some(StySprite {
+                width: PSX_TILE_SIZE as u16,
+                height: PSX_TILE_SIZE as u16,
+                pixels,
+            });
+        }
+
         let data = &self.section(b"TILE")?.data;
         let page = index / TILES_PER_PAGE;
         let in_page = index % TILES_PER_PAGE;
@@ -1553,19 +1762,16 @@ impl StyFile {
             return None;
         }
 
-        let virtual_palette = match palette {
-            SpritePalette::Own => palettes.sprite_virtual_palette(index),
-            SpritePalette::CarRemap(remap) => palettes.car_remap_virtual_palette(remap),
-            SpritePalette::PedRemap(remap) => palettes.ped_remap_virtual_palette(remap),
-            SpritePalette::CodeObjectRemap(remap) => {
-                palettes.code_object_remap_virtual_palette(remap)
-            }
-            SpritePalette::MapObjectRemap(remap) => {
-                palettes.map_object_remap_virtual_palette(remap)
-            }
-            SpritePalette::UserRemap(remap) => palettes.user_remap_virtual_palette(remap),
-            SpritePalette::FontRemap(remap) => palettes.font_remap_virtual_palette(remap),
-        };
+        let virtual_palette = sprite_palette_index(palettes, index, palette);
+
+        // PlayStation sprites: 4-bit pixels (two per byte, low nibble left),
+        // 8-bit cars, optionally mirrored, placed at their padding offset.
+        if let Some(psx) = &self.psx {
+            let source = psx.sources.get(index)?;
+            let colours = palettes.rgb_palette(virtual_palette);
+            return psx_decode_sprite(&psx.pixel, source, &colours);
+        }
+
         let sprg = self.section(b"SPRG")?;
         let colours = palettes.rgb_palette(virtual_palette);
 
@@ -1614,14 +1820,1280 @@ fn physical_colour(ppal: &[u8], physical_palette: usize, colour: usize) -> [u8; 
     [ppal[offset + 2], ppal[offset + 1], ppal[offset]]
 }
 
+/// Parse the variable-length car records of a `CARI` chunk.
+///
+/// A record is 14 fixed bytes, followed by `num_remaps` remap bytes, a
+/// door-count byte and that many two-byte door records. Truncated trailing
+/// data is ignored rather than treated as a malformed file.
+///
+/// The raw sprite byte is converted with the game's cumulative rule: a
+/// non-zero byte starts a new car sprite, while zero reuses the sprite of
+/// the previous record. The resulting value is local to the car sprite range.
+fn parse_cari_records(data: &[u8]) -> Vec<StyCarInfo> {
+    let mut infos = Vec::new();
+    let mut offset = 0;
+    let mut total_sprite: u8 = 0;
+    let mut last_car_sprite: u8 = 0;
+
+    while offset + 14 <= data.len() {
+        let model = data[offset];
+        let raw_sprite = data[offset + 1];
+        let collision_width = data[offset + 2];
+        let collision_height = data[offset + 3];
+        let num_remaps = data[offset + 4];
+        let passengers = data[offset + 5];
+        let wreck = data[offset + 6];
+        let rating = data[offset + 7];
+        let front_wheel_offset = data[offset + 8] as i8;
+        let rear_wheel_offset = data[offset + 9] as i8;
+        let front_window_offset = data[offset + 10] as i8;
+        let rear_window_offset = data[offset + 11] as i8;
+        let info_flags = data[offset + 12];
+        let info_flags_2 = data[offset + 13];
+        let remaps_offset = offset + 14;
+        let remaps_end = remaps_offset + num_remaps as usize;
+        if remaps_end >= data.len() {
+            break;
+        }
+        let remaps = data[remaps_offset..remaps_end].to_vec();
+        let num_doors = data[remaps_end];
+        let doors_offset = remaps_end + 1;
+        let doors_end = doors_offset + num_doors as usize * 2;
+        if doors_end > data.len() {
+            break;
+        }
+        let doors = data[doors_offset..doors_end]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|door| StyCarDoor {
+                x: door[0] as i8,
+                y: door[1] as i8,
+            })
+            .collect();
+
+        if raw_sprite != 0 {
+            total_sprite = total_sprite.wrapping_add(last_car_sprite);
+            last_car_sprite = raw_sprite;
+        }
+
+        infos.push(StyCarInfo {
+            model,
+            sprite: total_sprite,
+            collision_width,
+            collision_height,
+            num_remaps,
+            passengers,
+            wreck,
+            rating,
+            front_wheel_offset,
+            rear_wheel_offset,
+            front_window_offset,
+            rear_window_offset,
+            info_flags,
+            info_flags_2,
+            remaps,
+            doors,
+        });
+        offset = doors_end;
+    }
+
+    infos
+}
+
+/// Read a little-endian `u16` from `data`, or `None` past the end.
+fn psx_u16(data: &[u8], offset: usize) -> Option<u16> {
+    let bytes = data.get(offset..offset + 2)?;
+    Some(u16::from_le_bytes([bytes[0], bytes[1]]))
+}
+
+/// Read a little-endian `u32` from `data`, or `None` past the end.
+fn psx_u32(data: &[u8], offset: usize) -> Option<u32> {
+    let bytes = data.get(offset..offset + 4)?;
+    Some(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+}
+
+/// Read a little-endian `i16` from `data`, or `None` past the end.
+fn psx_i16(data: &[u8], offset: usize) -> Option<i16> {
+    psx_u16(data, offset).map(|value| value as i16)
+}
+
+/// Locate the start of the PlayStation pixel data.
+///
+/// The tables end with a `0x0000FFFF` marker, and the pixel data begins right
+/// after it. The marker sits `file length - 0xD0000 - 32*k` bytes into the
+/// file for exactly one small `k` in every shipped city.
+fn psx_find_pixel_base(data: &[u8]) -> Option<usize> {
+    for k in 0..256u32 {
+        let offset = data.len().checked_sub(0xD0000 + 32 * k as usize)?;
+        if offset > 4 && data[offset - 4..offset] == [0xFF, 0xFF, 0x00, 0x00] {
+            return Some(offset);
+        }
+    }
+    None
+}
+
+/// Whether a palette line holds 256 real colours instead of 16 plus one
+/// filler value repeated across entries 16-255.
+fn psx_palette_is_8bpp(colours: &[u16]) -> bool {
+    let Some(filler) = colours.get(16).copied() else {
+        return false;
+    };
+    colours.iter().skip(17).any(|colour| *colour != filler)
+}
+
+/// Expand a 15-bit PlayStation colour (bits 0-4 red, 5-9 green, 10-14 blue)
+/// into 8-bit channels.
+fn psx_rgb15(value: u16) -> [u8; 3] {
+    let channel = |bits: u16| ((u32::from(bits) * 510 + 31) / 62) as u8;
+    [
+        channel(value & 0x1F),
+        channel((value >> 5) & 0x1F),
+        channel((value >> 10) & 0x1F),
+    ]
+}
+
+/// Build the geometry of one 8-byte PlayStation sprite record.
+///
+/// `data_ptr` is relative to the start of the sprite page data.
+fn psx_record_source(data: &[u8], record: usize, four_bit: bool) -> Result<PsxSource, String> {
+    let address = psx_u32(data, record).ok_or("PlayStation STY sprite record is truncated")?;
+    let row_bytes = u16::from(
+        *data
+            .get(record + 4)
+            .ok_or("PlayStation STY sprite record is truncated")?,
+    );
+    let height = u16::from(
+        *data
+            .get(record + 5)
+            .ok_or("PlayStation STY sprite record is truncated")?,
+    );
+    let width_pixels = u16::from(
+        *data
+            .get(record + 6)
+            .ok_or("PlayStation STY sprite record is truncated")?,
+    );
+    let flags = *data
+        .get(record + 7)
+        .ok_or("PlayStation STY sprite record is truncated")?;
+
+    let page = (address >> 16) as usize;
+    let y = ((address >> 8) & 0xFF) as usize;
+    let x = (address & 0xFF) as usize;
+    let data_ptr = page
+        .checked_mul(PSX_PAGE_SIZE)
+        .and_then(|offset| offset.checked_add(y.checked_mul(256)?))
+        .and_then(|offset| offset.checked_add(x))
+        .ok_or("PlayStation STY sprite address is out of range")?;
+
+    let stored_width = if four_bit {
+        if width_pixels != 0 {
+            width_pixels
+        } else {
+            row_bytes * 2
+        }
+    } else {
+        row_bytes
+    };
+    let mirror = (flags & 1) != 0 && row_bytes > 1;
+    let width = if mirror {
+        stored_width * 2
+    } else {
+        stored_width
+    };
+
+    Ok(PsxSource {
+        data_ptr,
+        row_bytes,
+        stored_width,
+        width,
+        height,
+        pad_x: 0,
+        pad_y: 0,
+        four_bit,
+        mirror,
+    })
+}
+
+/// Whether every record of a candidate sprite index table looks sane.
+fn psx_sprite_table_is_plausible(
+    data: &[u8],
+    sprite_table: usize,
+    sprite_count: usize,
+    pixel_base: usize,
+) -> bool {
+    let end = sprite_table + sprite_count * 8;
+    if end >= pixel_base {
+        return false;
+    }
+    for index in 0..sprite_count {
+        let record = sprite_table + index * 8;
+        let Some(address) = psx_u32(data, record) else {
+            return false;
+        };
+        let Some(row_bytes) = data.get(record + 4).copied() else {
+            return false;
+        };
+        let Some(height) = data.get(record + 5).copied() else {
+            return false;
+        };
+        let Some(flags) = data.get(record + 7).copied() else {
+            return false;
+        };
+        if address >> 16 > 16 || row_bytes > 128 || height > 250 || flags > 1 {
+            return false;
+        }
+    }
+    true
+}
+
+/// Locate the sprite index table through the mission font's glyph records.
+///
+/// The '!', '"' and '$' records of font 1 (bytes 4-8 of each record) are
+/// identical in all three cities; the table starts a fixed number of records
+/// before the first one. Candidate signatures are tried in order until one
+/// yields a plausible table.
+fn psx_find_sprite_table(
+    data: &[u8],
+    pixel_base: usize,
+    first_font: usize,
+    mission_font_glyphs: u16,
+    sprite_count: usize,
+) -> Result<usize, String> {
+    let signature_offset = (first_font + usize::from(mission_font_glyphs)) * 8;
+    let mut offset = 0usize;
+    while offset + 32 <= pixel_base {
+        // The '!', '"' and '$' records sit at offsets 0, 8 and 24: the '#'
+        // record between '"' and '$' is skipped by the signature.
+        let matches = PSX_FONT1_SIGNATURE.iter().enumerate().all(|(index, sig)| {
+            let record = match index {
+                0 => offset + 4,
+                1 => offset + 12,
+                _ => offset + 28,
+            };
+            data.get(record..record + 4) == Some(sig.as_slice())
+        });
+        if matches {
+            if let Some(table) = offset
+                .checked_sub(signature_offset)
+                .filter(|table| *table >= 0x20)
+            {
+                if psx_sprite_table_is_plausible(data, table, sprite_count, pixel_base) {
+                    return Ok(table);
+                }
+            }
+        }
+        offset += 4;
+    }
+    Err("PlayStation STY sprite index table not found".to_string())
+}
+
+/// Validate the car delta position table that follows the car info records.
+///
+/// Each car sprite has one entry: a `u16` count, a `u16` first-piece index
+/// (the entries chain without gaps) and `count` centre offsets. The table
+/// must run exactly to the end-of-tables marker. Returns the aligned start.
+fn psx_validate_delta_table(
+    data: &[u8],
+    offset: usize,
+    pixel_base: usize,
+    car_sprites: u16,
+    delta_count: usize,
+) -> Option<usize> {
+    let start = (offset + 3) & !3;
+    let mut position = start;
+    let mut next = 0usize;
+    for _ in 0..usize::from(car_sprites) {
+        if position + 4 > pixel_base {
+            return None;
+        }
+        let count = usize::from(psx_u16(data, position)?);
+        let first = usize::from(psx_u16(data, position + 2)?);
+        if first != next {
+            return None;
+        }
+        next += count;
+        position = position
+            .checked_add(4)?
+            .checked_add(count.checked_mul(4)?)?;
+        if position > pixel_base {
+            return None;
+        }
+    }
+    (next == delta_count && position == pixel_base - 4).then_some(start)
+}
+
+/// Raw palette indices of one stored PlayStation sprite, with mirroring
+/// applied but not padding.
+fn psx_sprite_indices(pixel: &[u8], source: &PsxSource) -> Option<Vec<u8>> {
+    let stored_width = usize::from(source.stored_width);
+    let full_width = usize::from(if source.mirror {
+        source.stored_width * 2
+    } else {
+        source.stored_width
+    });
+    let height = usize::from(source.height);
+    let mut indices = vec![0u8; full_width * height];
+    for row in 0..height {
+        let base = source.data_ptr.checked_add(row.checked_mul(256)?)?;
+        if base.checked_add(usize::from(source.row_bytes))? > pixel.len() {
+            return None;
+        }
+        for column in 0..stored_width {
+            let value = if source.four_bit {
+                (pixel[base + column / 2] >> ((column & 1) * 4)) & 0x0F
+            } else {
+                pixel[base + column]
+            };
+            indices[row * full_width + column] = value;
+            if source.mirror {
+                indices[row * full_width + full_width - 1 - column] = value;
+            }
+        }
+    }
+    Some(indices)
+}
+
+/// Decode one PlayStation sprite into RGBA pixels, placing the stored image
+/// at its padding offset (used to make room for car delta pieces).
+fn psx_decode_sprite(
+    pixel: &[u8],
+    source: &PsxSource,
+    colours: &[[u8; 3]; 256],
+) -> Option<StySprite> {
+    let indices = psx_sprite_indices(pixel, source)?;
+    let height = usize::from(source.height);
+    let full_width = indices.len().checked_div(height).unwrap_or(0);
+    let mut sprite = StySprite::blank(source.width, source.height);
+    for row in 0..height {
+        for column in 0..full_width {
+            let value = usize::from(indices[row * full_width + column]);
+            if value == 0 {
+                continue;
+            }
+            let [red, green, blue] = colours[value];
+            let x = usize::from(source.pad_x) + column;
+            let y = usize::from(source.pad_y) + row;
+            if x >= usize::from(source.width) || y >= usize::from(source.height) {
+                continue;
+            }
+            let destination = (y * usize::from(source.width) + x) * 4;
+            sprite.pixels[destination] = red;
+            sprite.pixels[destination + 1] = green;
+            sprite.pixels[destination + 2] = blue;
+            sprite.pixels[destination + 3] = 255;
+        }
+    }
+    Some(sprite)
+}
+
+/// The virtual palette number a sprite should be decoded with.
+fn sprite_palette_index(palettes: &PaletteData, index: usize, palette: SpritePalette) -> u16 {
+    match palette {
+        SpritePalette::Own => palettes.sprite_virtual_palette(index),
+        SpritePalette::CarRemap(remap) => palettes.car_remap_virtual_palette(remap),
+        SpritePalette::PedRemap(remap) => palettes.ped_remap_virtual_palette(remap),
+        SpritePalette::CodeObjectRemap(remap) => palettes.code_object_remap_virtual_palette(remap),
+        SpritePalette::MapObjectRemap(remap) => palettes.map_object_remap_virtual_palette(remap),
+        SpritePalette::UserRemap(remap) => palettes.user_remap_virtual_palette(remap),
+        SpritePalette::FontRemap(remap) => palettes.font_remap_virtual_palette(remap),
+    }
+}
+
+/// Convert the PlayStation palette tables into the PC palette model.
+///
+/// The sprite palettes become physical palettes numbered as in the file, the
+/// 384 tile palettes are appended after them, and the per-sprite and remap
+/// palette numbers become the virtual-to-physical mapping.
+fn psx_palette_data(psx: &PsxTables) -> PaletteData {
+    let tile_palettes = PSX_TILE_BLOCKS * PSX_TILES_PER_BLOCK;
+    let sprite_total: u16 = psx.sprite_counts.iter().sum();
+    let mut counts = [0u16; 8];
+    counts[0] = tile_palettes as u16;
+    counts[1] = sprite_total;
+    counts[2] = PSX_CAR_REMAP_COUNT as u16;
+    counts[3] = psx.ped_remaps.len() as u16;
+
+    let mut bases = [0u16; 8];
+    let mut cumulative = 0u16;
+    for (base, count) in bases.iter_mut().zip(counts) {
+        *base = cumulative;
+        cumulative = cumulative.saturating_add(count);
+    }
+
+    let sprite_palette_count = psx.palette_count();
+    let total_physical = sprite_palette_count + tile_palettes;
+
+    // Virtual palettes: tiles use the appended tile palettes, sprites and
+    // remaps use their listed palette numbers.
+    let mut phys_palette = Vec::with_capacity(usize::from(cumulative));
+    for tile in 0..tile_palettes {
+        phys_palette.push((sprite_palette_count + tile) as u16);
+    }
+    for number in &psx.palette_numbers[..usize::from(sprite_total)] {
+        phys_palette.push(*number);
+    }
+    for number in &psx.car_remaps {
+        phys_palette.push(*number);
+    }
+    for number in &psx.ped_remaps {
+        phys_palette.push(*number);
+    }
+
+    // Convert every palette into the PC physical palette byte layout:
+    // colour-major BGRA in 64 KiB pages of 64 palettes.
+    let mut ppal = vec![0u8; total_physical * 1024];
+    let mut push = |physical: usize, colour: usize, rgb: [u8; 3]| {
+        let offset = (physical / 64) * 65536 + colour * 256 + (physical % 64) * 4;
+        ppal[offset] = rgb[2];
+        ppal[offset + 1] = rgb[1];
+        ppal[offset + 2] = rgb[0];
+    };
+    for (physical, colours) in psx.palettes.iter().enumerate() {
+        for (colour, value) in colours.iter().enumerate() {
+            push(physical, colour, psx_rgb15(*value));
+        }
+    }
+    for tile in 0..tile_palettes {
+        let clut_base = tile / PSX_TILES_PER_BLOCK * PSX_TILE_BLOCK_SIZE
+            + 0x8000
+            + (tile % PSX_TILES_PER_BLOCK) * 32;
+        for colour in 0..16 {
+            let bytes = &psx.tiles[clut_base + colour * 2..clut_base + colour * 2 + 2];
+            push(
+                sprite_palette_count + tile,
+                colour,
+                psx_rgb15(u16::from_le_bytes([bytes[0], bytes[1]])),
+            );
+        }
+    }
+
+    PaletteData {
+        counts,
+        bases,
+        phys_palette,
+        ppal,
+    }
+}
+
+/// Parse the tables of a PlayStation STY file.
+fn parse_psx_tables(data: &[u8]) -> Result<PsxTables, String> {
+    let pixel_base =
+        psx_find_pixel_base(data).ok_or("PlayStation STY end-of-tables marker not found")?;
+
+    let mut sprite_counts = [0u16; 6];
+    for (index, count) in sprite_counts.iter_mut().enumerate() {
+        *count = psx_u16(data, index * 2)
+            .ok_or_else(|| "PlayStation STY file is too small".to_string())?;
+    }
+    let sprite_count: usize = sprite_counts.iter().map(|count| usize::from(*count)).sum();
+    if sprite_count == 0 {
+        return Err("PlayStation STY file declares no sprites".to_string());
+    }
+
+    let font_count = usize::from(
+        psx_u16(data, 0x10).ok_or_else(|| "PlayStation STY file is too small".to_string())?,
+    );
+    if font_count == 0 || font_count > 64 {
+        return Err("PlayStation STY file has an invalid font count".to_string());
+    }
+    let mut font_sizes = Vec::with_capacity(font_count);
+    for index in 0..font_count {
+        font_sizes.push(
+            psx_u16(data, 0x12 + index * 2)
+                .ok_or_else(|| "PlayStation STY file is too small".to_string())?,
+        );
+    }
+    let first_font: usize = sprite_counts[..5]
+        .iter()
+        .map(|count| usize::from(*count))
+        .sum();
+
+    let sprite_table =
+        psx_find_sprite_table(data, pixel_base, first_font, font_sizes[0], sprite_count)?;
+
+    let delta_count = usize::from(
+        psx_u16(data, 0x0C).ok_or_else(|| "PlayStation STY file is too small".to_string())?,
+    );
+    let delta_records = sprite_table + sprite_count * 8;
+
+    // The palette number list sits between the per-tile flag list (which ends
+    // with 0xFFFF) and the sprite index table.
+    let mut scan = sprite_table;
+    while scan > 0x20 && psx_u16(data, scan - 2) != Some(0xFFFF) {
+        scan -= 2;
+    }
+    if scan <= 0x20 {
+        return Err("PlayStation STY palette number table not found".to_string());
+    }
+    let palette_list_start = scan;
+    let mut palette_numbers = Vec::new();
+    let mut index = 0usize;
+    while palette_list_start + index * 2 + 2 <= sprite_table {
+        let value = psx_u16(data, palette_list_start + index * 2)
+            .ok_or("PlayStation STY palette number table is truncated")?;
+        if index >= sprite_count && value == 0 {
+            break;
+        }
+        palette_numbers.push(value);
+        index += 1;
+    }
+    if palette_numbers.len() < sprite_count {
+        return Err("PlayStation STY palette number table is too short".to_string());
+    }
+    let palette_count = palette_numbers.iter().copied().max().unwrap_or(0) as usize + 1;
+
+    let tile_base = data
+        .len()
+        .checked_sub(PSX_TILE_BLOCKS * PSX_TILE_BLOCK_SIZE)
+        .ok_or_else(|| "PlayStation STY file is too small for its tile data".to_string())?;
+    if tile_base <= pixel_base {
+        return Err("PlayStation STY file is too small".to_string());
+    }
+    let palette_base = tile_base
+        .checked_sub(palette_count * PSX_PALETTE_SIZE)
+        .ok_or_else(|| "PlayStation STY palette table is too large".to_string())?;
+    if palette_base < pixel_base {
+        return Err("PlayStation STY palettes overlap the sprite data".to_string());
+    }
+
+    // The palette lines themselves.
+    let mut palettes = Vec::with_capacity(palette_count);
+    for palette in 0..palette_count {
+        let base = palette_base + palette * PSX_PALETTE_SIZE;
+        let mut colours = Vec::with_capacity(256);
+        for colour in 0..256 {
+            colours.push(
+                psx_u16(data, base + colour * 2)
+                    .ok_or("PlayStation STY palette data is truncated")?,
+            );
+        }
+        palettes.push(colours);
+    }
+
+    // Material lists and the recycled car list. The car flag bytes start
+    // right after the font table (0x20 in the shipped files).
+    let font_table_end = 0x10 + 2 + font_count * 2;
+    let list_start = (font_table_end + usize::from(sprite_counts[0]) + 3) & !3;
+    let mut position = list_start;
+    let mut material_groups = Vec::with_capacity(9);
+    for _ in 0..9 {
+        let mut tiles = Vec::new();
+        loop {
+            if position + 2 > palette_list_start {
+                return Err("PlayStation STY material lists are malformed".to_string());
+            }
+            let value =
+                psx_u16(data, position).ok_or("PlayStation STY material lists are truncated")?;
+            position += 2;
+            if value == 0 {
+                break;
+            }
+            tiles.push(value);
+        }
+        material_groups.push(tiles);
+    }
+    let mut recycled = Vec::new();
+    while position < pixel_base {
+        let value = *data
+            .get(position)
+            .ok_or("PlayStation STY recycled car list is truncated")?;
+        position += 1;
+        if value == 0xFF {
+            break;
+        }
+        recycled.push(value);
+    }
+
+    // Sprite index records. Car sprites are 8-bit unless their palette only
+    // holds 16 colours (the wrecks); everything else is 4-bit.
+    let mut sources = Vec::with_capacity(sprite_count);
+    for (index, number) in palette_numbers.iter().enumerate().take(sprite_count) {
+        let four_bit = !(index < usize::from(sprite_counts[0])
+            && psx_palette_is_8bpp(
+                palettes
+                    .get(usize::from(*number))
+                    .map(Vec::as_slice)
+                    .unwrap_or_default(),
+            ));
+        sources.push(psx_record_source(data, sprite_table + index * 8, four_bit)?);
+    }
+
+    // The 16-byte car info header: sprite count, car remap count, unknowns.
+    let mut car_header = None;
+    let mut scan = (delta_records + delta_count * 8 + 1) & !1;
+    while scan + 20 <= pixel_base {
+        if psx_u16(data, scan) == Some(sprite_count as u16)
+            && psx_u16(data, scan + 2) == Some(PSX_CAR_REMAP_COUNT as u16)
+        {
+            car_header = Some(scan);
+            break;
+        }
+        scan += 2;
+    }
+    let car_header =
+        car_header.ok_or_else(|| "PlayStation STY car info header not found".to_string())?;
+
+    let remaps = &palette_numbers[sprite_count..];
+    if remaps.len() < PSX_CAR_REMAP_COUNT {
+        return Err("PlayStation STY remap palette list is too short".to_string());
+    }
+    let car_remaps: Vec<u16> = remaps[..PSX_CAR_REMAP_COUNT].to_vec();
+    let first_car_remap = car_remaps[0];
+    let ped_end = remaps
+        .iter()
+        .skip(PSX_CAR_REMAP_COUNT)
+        .position(|value| *value == first_car_remap)
+        .map(|position| PSX_CAR_REMAP_COUNT + position)
+        .unwrap_or(remaps.len());
+    let ped_remaps: Vec<u16> = remaps[PSX_CAR_REMAP_COUNT..ped_end].to_vec();
+
+    // The car info records end where the validated delta position table
+    // begins.
+    let mut offset = car_header + 16;
+    let mut last_sprite: i64 = -1;
+    let mut cari_end = None;
+    let mut delta_table = None;
+    while offset + 15 <= pixel_base {
+        if last_sprite + 1 >= i64::from(sprite_counts[0]) {
+            if let Some(table) =
+                psx_validate_delta_table(data, offset, pixel_base, sprite_counts[0], delta_count)
+            {
+                delta_table = Some(table);
+                cari_end = Some(offset);
+                break;
+            }
+        }
+        let remaps_count = usize::from(
+            *data
+                .get(offset + 4)
+                .ok_or("PlayStation STY car info is truncated")?,
+        );
+        let doors_count = usize::from(
+            *data
+                .get(offset + 14 + remaps_count)
+                .ok_or("PlayStation STY car info is truncated")?,
+        );
+        if data[offset + 1] > 1 || remaps_count > PSX_CAR_REMAP_COUNT || doors_count > 8 {
+            break;
+        }
+        if data[offset + 1] != 0 {
+            last_sprite += 1;
+        }
+        offset += 15 + remaps_count + doors_count * 2;
+    }
+    let (cari_end, delta_table) = match (cari_end, delta_table) {
+        (Some(end), Some(table)) => (end, table),
+        _ => return Err("PlayStation STY car info is malformed".to_string()),
+    };
+    let car_info = data[car_header + 16..cari_end].to_vec();
+
+    // Sprite pages: everything between the end marker and the tile data.
+    let pixel = data[pixel_base..tile_base].to_vec();
+
+    // Convert each car delta piece into PC-style changed-pixel runs. The
+    // open-door pieces reach past the car sprite's sides, so each car sprite
+    // with deltas gets a copy padded evenly (keeping the centre) to fit them.
+    let mut deltas = Vec::new();
+    let mut position = delta_table;
+    let car_sprite_count = usize::from(sprite_counts[0]);
+    for (car_sprite, source) in sources.iter_mut().enumerate().take(car_sprite_count) {
+        let count =
+            usize::from(psx_u16(data, position).ok_or("PlayStation STY delta table is truncated")?);
+        let first = usize::from(
+            psx_u16(data, position + 2).ok_or("PlayStation STY delta table is truncated")?,
+        );
+        position += 4;
+        if count == 0 {
+            continue;
+        }
+
+        let car = *source;
+        let car_width = i64::from(car.width);
+        let car_height = i64::from(car.height);
+        let mut pieces = Vec::with_capacity(count);
+        let mut pad_x: i64 = 0;
+        let mut pad_y: i64 = 0;
+        for piece in 0..count {
+            let x = psx_i16(data, position).ok_or("PlayStation STY delta table is truncated")?;
+            let y =
+                psx_i16(data, position + 2).ok_or("PlayStation STY delta table is truncated")?;
+            position += 4;
+            let source =
+                psx_record_source(data, delta_records + (first + piece) * 8, car.four_bit)?;
+            let left = car_width / 2 + i64::from(x) - i64::from(source.width) / 2;
+            let top = car_height / 2 + i64::from(y) - i64::from(source.height) / 2;
+            pad_x = pad_x
+                .max(-left)
+                .max(left + i64::from(source.width) - car_width);
+            pad_y = pad_y
+                .max(-top)
+                .max(top + i64::from(source.height) - car_height);
+            pieces.push((source, left, top));
+        }
+
+        // The delta runs address rows 256 pixels apart, so stay narrower.
+        let max_pad_x = (255 - car_width).max(0) / 2;
+        let max_pad_y = (255 - car_height).max(0) / 2;
+        let (pad_x, pad_y) = (pad_x.min(max_pad_x) as u16, pad_y.min(max_pad_y) as u16);
+        source.width = car_width as u16 + pad_x * 2;
+        source.height = car_height as u16 + pad_y * 2;
+        source.pad_x = pad_x;
+        source.pad_y = pad_y;
+        let padded_width = i64::from(source.width);
+        let padded_height = i64::from(source.height);
+
+        for (source, left, top) in pieces {
+            let left = left + i64::from(pad_x);
+            let top = top + i64::from(pad_y);
+            let indices = psx_sprite_indices(&pixel, &source)
+                .ok_or("PlayStation STY delta piece is out of range")?;
+            let piece_width = usize::from(source.width);
+            let piece_height = usize::from(source.height);
+            let mut instructions = Vec::new();
+            let mut run_position = 0usize;
+            for row in 0..piece_height {
+                let y = top + row as i64;
+                if y < 0 || y >= padded_height {
+                    continue;
+                }
+                let mut column = 0usize;
+                while column < piece_width {
+                    let x = left + column as i64;
+                    if x < 0 || x >= padded_width || indices[row * piece_width + column] == 0 {
+                        column += 1;
+                        continue;
+                    }
+                    let run_start_x = x;
+                    let mut run = Vec::new();
+                    while column < piece_width {
+                        let x = left + column as i64;
+                        if x < 0 || x >= padded_width {
+                            break;
+                        }
+                        let value = indices[row * piece_width + column];
+                        if value == 0 {
+                            break;
+                        }
+                        run.push(value);
+                        column += 1;
+                    }
+                    let start = y as usize * 256 + run_start_x as usize;
+                    let run_length = run.len();
+                    instructions.push(StyDeltaInstruction {
+                        offset: (start - run_position) as u16,
+                        data: run,
+                    });
+                    run_position = start + run_length;
+                }
+            }
+            deltas.push(StyCarDelta {
+                sprite: car_sprite as u16,
+                instructions,
+            });
+        }
+    }
+
+    let mut fonts = Vec::with_capacity(font_count);
+    let mut base = 0u16;
+    for size in font_sizes {
+        fonts.push(StyFontInfo { base, size });
+        base = base.saturating_add(size);
+    }
+
+    Ok(PsxTables {
+        sprite_counts,
+        sources,
+        palette_numbers,
+        car_remaps,
+        ped_remaps,
+        palettes,
+        fonts,
+        car_info,
+        deltas,
+        recycled,
+        material_groups,
+        tiles: data[tile_base..].to_vec(),
+        pixel,
+        delta_pieces: delta_count,
+    })
+}
+
+/// Build a small but complete PlayStation STY file for testing.
+///
+/// Layout: tables, end marker, 8 sprite pages, 232 palette lines and 6 tile
+/// blocks. The sprite table holds one mirrored 8-bit car with two delta
+/// pieces, two 4-bit peds and the mission font's signature glyphs. The file
+/// length is chosen so the end marker sits exactly `0xD0000` bytes before
+/// the end.
+#[cfg(test)]
+pub(crate) fn synthetic_ps1() -> Vec<u8> {
+    let mut data = Vec::new();
+    // Sprite counts: car, ped, code object, map object, user, font.
+    for count in [1u16, 2, 0, 0, 0, 5] {
+        data.extend_from_slice(&count.to_le_bytes());
+    }
+    // Delta piece count, then zero.
+    data.extend_from_slice(&2u16.to_le_bytes());
+    data.extend_from_slice(&0u16.to_le_bytes());
+    // Font count and glyph counts.
+    data.extend_from_slice(&2u16.to_le_bytes());
+    for size in [1u16, 4] {
+        data.extend_from_slice(&size.to_le_bytes());
+    }
+    // One flag byte per car sprite, padded to the next 4-byte boundary.
+    data.extend_from_slice(&[1]);
+    while data.len() % 4 != 0 {
+        data.push(0);
+    }
+    // Nine zero-terminated material lists.
+    for group in [&[1u16][..], &[2u16][..], &[], &[], &[], &[], &[], &[], &[]] {
+        for tile in group {
+            data.extend_from_slice(&tile.to_le_bytes());
+        }
+        data.extend_from_slice(&0u16.to_le_bytes());
+    }
+    // Recycled car models ending in 255.
+    data.extend_from_slice(&[1u8, 255]);
+    // Per-tile flags ending in 0xFFFF.
+    data.extend_from_slice(&1u16.to_le_bytes());
+    data.extend_from_slice(&0xFFFFu16.to_le_bytes());
+    // Palette numbers: one per sprite, then remaps, ending in zero. The car
+    // uses 8-bit palette 230, the peds 16-colour palette 229, the glyphs
+    // 16-colour palette 231; 37 car remaps (palette 228), one ped remap, then
+    // the car remaps again. The file stores 232 palette lines, so the highest
+    // number must be 231 for the palette table to end at the tile data.
+    for palette in [230u16, 229, 229, 231, 231, 231, 231, 231] {
+        data.extend_from_slice(&palette.to_le_bytes());
+    }
+    for _ in 0..37 {
+        data.extend_from_slice(&228u16.to_le_bytes());
+    }
+    data.extend_from_slice(&229u16.to_le_bytes());
+    for _ in 0..37 {
+        data.extend_from_slice(&228u16.to_le_bytes());
+    }
+    data.extend_from_slice(&0u16.to_le_bytes());
+
+    // The sprite index table is located through a 4-aligned glyph signature.
+    while data.len() % 4 != 0 {
+        data.push(0);
+    }
+
+    let record = |page: u16, y: u16, x: u16, w: u8, h: u8, width_pixels: u8, flags: u8| {
+        let address = (u32::from(page) << 16) | (u32::from(y) << 8) | u32::from(x);
+        let mut record = [0u8; 8];
+        record[..4].copy_from_slice(&address.to_le_bytes());
+        record[4] = w;
+        record[5] = h;
+        record[6] = width_pixels;
+        record[7] = flags;
+        record
+    };
+
+    // Car: mirrored 8-bit, two stored bytes (four full pixels), two rows.
+    data.extend_from_slice(&record(0, 10, 0, 2, 2, 0, 1));
+    // Peds: 4-bit, two bytes (four pixels), two rows.
+    data.extend_from_slice(&record(0, 20, 10, 2, 2, 0, 0));
+    data.extend_from_slice(&record(0, 20, 12, 2, 2, 0, 0));
+    // Font 0: one 1×1 glyph.
+    data.extend_from_slice(&record(0, 50, 0, 1, 1, 1, 0));
+    // Font 1: '!', '"', '#' and '$' — glyphs 0, 1 and 3 carry the signature.
+    data.extend_from_slice(&record(0, 60, 0, 2, 16, 3, 0));
+    data.extend_from_slice(&record(0, 80, 0, 3, 16, 5, 0));
+    data.extend_from_slice(&record(0, 100, 0, 1, 1, 1, 0));
+    data.extend_from_slice(&record(0, 120, 0, 3, 16, 6, 0));
+    // Delta pieces: two 2×2 8-bit images.
+    data.extend_from_slice(&record(0, 140, 0, 2, 2, 0, 0));
+    data.extend_from_slice(&record(0, 142, 0, 2, 2, 0, 0));
+
+    // Car info header: sprite count, car remap count, six unknowns.
+    data.extend_from_slice(&8u16.to_le_bytes());
+    data.extend_from_slice(&37u16.to_le_bytes());
+    for value in [1u16, 2, 3, 4, 5, 6] {
+        data.extend_from_slice(&value.to_le_bytes());
+    }
+    // Car info records: two cars sharing sprite 0.
+    let car_record = |model: u8, raw_sprite: u8, remaps: &[u8], doors: &[(i8, i8)]| {
+        let mut record = vec![
+            model,
+            raw_sprite,
+            10,
+            5,
+            remaps.len() as u8,
+            2,
+            0,
+            11,
+            1,
+            1,
+            1,
+            1,
+            0,
+            0,
+        ];
+        record.extend_from_slice(remaps);
+        record.push(doors.len() as u8);
+        for (x, y) in doors {
+            record.push(*x as u8);
+            record.push(*y as u8);
+        }
+        record
+    };
+    data.extend_from_slice(&car_record(1, 1, &[0], &[(2, 3)]));
+    data.extend_from_slice(&car_record(2, 0, &[], &[]));
+    // Delta positions, 4-aligned: one entry for the car sprite. The second
+    // piece sticks out past the car's right side.
+    while data.len() % 4 != 0 {
+        data.push(0);
+    }
+    data.extend_from_slice(&2u16.to_le_bytes());
+    data.extend_from_slice(&0u16.to_le_bytes());
+    for (x, y) in [(0i16, 0i16), (4, 0)] {
+        data.extend_from_slice(&x.to_le_bytes());
+        data.extend_from_slice(&y.to_le_bytes());
+    }
+    // End of the tables.
+    data.extend_from_slice(&0xFFFFu32.to_le_bytes());
+
+    // Sprite pages: eight 64 KiB pages.
+    let mut pixel = vec![0u8; 8 * PSX_PAGE_SIZE];
+    let set = |pixel: &mut Vec<u8>, y: usize, x: usize, value: u8| {
+        pixel[y * 256 + x] = value;
+    };
+    // Car (mirrored): stored rows [1, 2] and [3, 0].
+    set(&mut pixel, 10, 0, 1);
+    set(&mut pixel, 10, 1, 2);
+    set(&mut pixel, 11, 0, 3);
+    // Peds (4-bit): the left pixel is the low nibble, so bytes 0x21 and 0x43
+    // decode as pixels 1, 2, 3, 4.
+    set(&mut pixel, 20, 10, 0x21);
+    set(&mut pixel, 20, 11, 0x43);
+    set(&mut pixel, 21, 10, 0x65);
+    set(&mut pixel, 21, 11, 0x87);
+    // Font 0's glyph and the mission font's glyphs.
+    set(&mut pixel, 50, 0, 1);
+    for row in 0..16usize {
+        set(&mut pixel, 60 + row, 0, 0x01);
+        set(&mut pixel, 120 + row, 0, 0x11);
+    }
+    // Delta pieces: [5, 5] / [0, 5] and solid 6.
+    set(&mut pixel, 140, 0, 5);
+    set(&mut pixel, 140, 1, 5);
+    set(&mut pixel, 141, 0, 0);
+    set(&mut pixel, 141, 1, 5);
+    for row in 0..2usize {
+        set(&mut pixel, 142 + row, 0, 6);
+        set(&mut pixel, 142 + row, 1, 6);
+    }
+    data.extend_from_slice(&pixel);
+
+    // Palette lines: 232 lines of 256 15-bit colours. Palettes 229 and 231
+    // hold 16 distinct colours plus one filler; 228 and 230 hold 256 distinct
+    // colours (8-bit), with the remap palette inverted so remaps are visible.
+    let mut palettes = vec![0u16; 232 * 256];
+    for palette in [229usize, 231] {
+        for (colour, value) in palettes[palette * 256..(palette + 1) * 256]
+            .iter_mut()
+            .enumerate()
+        {
+            *value = if colour < 16 { colour as u16 } else { 0x7FFF };
+        }
+    }
+    for (palette, invert) in [(230usize, false), (228usize, true)] {
+        for (colour, value) in palettes[palette * 256..(palette + 1) * 256]
+            .iter_mut()
+            .enumerate()
+        {
+            let colour = colour as u16;
+            let red = if invert {
+                31 - (colour & 31)
+            } else {
+                colour & 31
+            };
+            *value = red | ((colour >> 3) & 31) << 5 | ((colour >> 6) & 31) << 10;
+        }
+    }
+    for value in palettes {
+        data.extend_from_slice(&value.to_le_bytes());
+    }
+
+    // Tiles: six blocks of 64 32×32 4-bit tiles plus their palettes.
+    let mut tiles = vec![0u8; 6 * PSX_TILE_BLOCK_SIZE];
+    for y in 0..PSX_TILE_SIZE {
+        for x in 0..PSX_TILE_SIZE {
+            let value = (((x + y) % 15) + 1) as u8;
+            let index = y * 128 + x / 2;
+            tiles[index] |= if x % 2 == 0 { value } else { value << 4 };
+        }
+    }
+    // Tile 0's palette: identity map, so pixel value v shows rgb15(v).
+    for colour in 0..16u16 {
+        let offset = 0x8000 + colour as usize * 2;
+        tiles[offset] = colour as u8;
+        tiles[offset + 1] = (colour >> 8) as u8;
+    }
+    data.extend_from_slice(&tiles);
+    data
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Parse the PlayStation files from `STY_VIEWER_PS1_DATA` when the
+    /// variable points at a directory with PS1 city style files. The
+    /// repository never contains game data, so the test passes when the
+    /// variable is unset or the directory holds no `.sty` files.
+    #[test]
+    fn parses_local_playstation_files_when_available() {
+        let Ok(directory) = std::env::var("STY_VIEWER_PS1_DATA") else {
+            return;
+        };
+        let Ok(entries) = std::fs::read_dir(&directory) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path
+                .extension()
+                .and_then(|name| name.to_str())
+                .map(|name| name.eq_ignore_ascii_case("sty"))
+                != Some(true)
+            {
+                continue;
+            }
+            let Ok(data) = std::fs::read(&path) else {
+                continue;
+            };
+            let name = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let sty = StyFile::parse(&data).expect("PlayStation file parses");
+            assert_eq!(sty.kind(), StyKind::PlayStation);
+            assert_eq!(sty.tile_size(), (32, 32));
+            assert_eq!(sty.sprite_index_count(), 2088);
+            assert_eq!(
+                sty.sprite_graphic_counts().unwrap(),
+                [77, 474, 548, 90, 180, 719]
+            );
+            assert_eq!(sty.tile_count(), 384);
+            assert_eq!(sty.fonts().len(), 7);
+            assert_eq!(sty.car_infos().len(), 83);
+            assert!(!sty.recycled_car_models().is_empty());
+            assert_eq!(sty.spec_groups().len(), 9);
+            eprintln!(
+                "{name}: 2088 sprites, {} cars, {} palettes, 384 tiles",
+                sty.car_infos().len(),
+                sty.extract_palette_data().unwrap().physical_palette_count()
+                    - (PSX_TILE_BLOCKS * PSX_TILES_PER_BLOCK)
+            );
+
+            let palettes = sty.extract_palette_data().expect("palette data");
+            assert_eq!(palettes.physical_palette_count(), 298 + 384);
+
+            // Every sprite and tile decodes without panicking.
+            for index in 0..sty.sprite_index_count() {
+                let _ = sty.parse_sprite(&palettes, index);
+            }
+            for index in 0..sty.tile_count() {
+                let _ = sty.parse_tile(&palettes, index);
+            }
+            // Every glyph of every font decodes.
+            for (font_index, font) in sty.fonts().iter().enumerate() {
+                for glyph in 0..usize::from(font.size) {
+                    let _ = sty.parse_font_glyph(&palettes, font_index, glyph);
+                }
+            }
+            // Every car decodes, alone and with its first two deltas.
+            for info in sty.car_infos() {
+                let Some(sprite_index) = sty.car_sprite_index(info.model) else {
+                    continue;
+                };
+                let deltas = sty.car_deltas(u16::from(info.sprite));
+                if deltas.is_empty() {
+                    continue;
+                }
+                let ids: Vec<usize> = (0..deltas.len().min(2)).collect();
+                let _ = sty.parse_sprite_with_deltas(
+                    &palettes,
+                    sprite_index,
+                    SpritePalette::Own,
+                    &ids,
+                    true,
+                );
+                let _ = sty.parse_sprite_with_deltas(
+                    &palettes,
+                    sprite_index,
+                    SpritePalette::Own,
+                    &ids,
+                    false,
+                );
+            }
+        }
+    }
 
     fn push_section(data: &mut Vec<u8>, kind: &[u8; 4], section_data: &[u8]) {
         data.extend_from_slice(kind);
         data.extend_from_slice(&(section_data.len() as u32).to_le_bytes());
         data.extend_from_slice(section_data);
+    }
+
+    fn psx_pixel(sprite: &StySprite, x: usize, y: usize) -> [u8; 4] {
+        let offset = (y * sprite.width as usize + x) * 4;
+        sprite.pixels[offset..offset + 4].try_into().unwrap()
+    }
+
+    #[test]
+    fn parses_synthetic_playstation_tables() {
+        let data = synthetic_ps1();
+        let sty = StyFile::parse(&data).unwrap();
+        assert_eq!(sty.kind(), StyKind::PlayStation);
+        assert_eq!(sty.version, 0);
+        assert_eq!(sty.tile_size(), (32, 32));
+        assert_eq!(sty.sprite_graphic_counts(), Some([1, 2, 0, 0, 0, 5]));
+        assert_eq!(sty.sprite_graphic_bases(), Some([0, 1, 3, 3, 3, 3]));
+        assert_eq!(sty.sprite_index_count(), 8);
+        assert_eq!(sty.fonts().len(), 2);
+        assert_eq!(sty.fonts()[1].base, 1);
+        assert_eq!(sty.tile_count(), 384);
+        assert_eq!(sty.car_infos().len(), 2);
+        assert_eq!(sty.car_infos()[0].sprite, 0);
+        assert_eq!(sty.car_infos()[1].sprite, 0);
+        assert_eq!(sty.recycled_car_models(), vec![1]);
+        assert_eq!(sty.spec_groups().len(), 9);
+        assert_eq!(sty.delta_piece_count(), Some(2));
+        assert_eq!(sty.object_infos(), Vec::new());
+        assert_eq!(
+            sty.table_summary(),
+            "8 sprites, 2 fonts, 232 palettes, 384 tiles"
+        );
+
+        let palettes = sty.extract_palette_data().unwrap();
+        assert_eq!(palettes.counts, [384, 8, 37, 1, 0, 0, 0, 0]);
+        assert_eq!(palettes.bases[..4], [0, 384, 392, 429]);
+        assert_eq!(palettes.physical_palette_count(), 232 + 384);
+        assert_eq!(palettes.physical_palette(0), Some(232));
+        assert_eq!(palettes.physical_palette(384), Some(230));
+        assert_eq!(palettes.physical_palette(385), Some(229));
+        assert_eq!(palettes.physical_palette(384 + 8), Some(228));
+    }
+
+    #[test]
+    fn decodes_synthetic_playstation_sprites() {
+        let data = synthetic_ps1();
+        let sty = StyFile::parse(&data).unwrap();
+        let palettes = sty.extract_palette_data().unwrap();
+
+        // The car palette holds 256 distinct 15-bit colours; the ped palette
+        // the first 16.
+        let car_colour = |index: u8| psx_rgb15(u16::from(index));
+        let ped_colour = |index: usize| psx_rgb15(index as u16);
+
+        // Ped: 4-bit pixels, two per byte, low nibble left.
+        let ped = sty.parse_sprite(&palettes, 1).unwrap();
+        assert_eq!((ped.width, ped.height), (4, 2));
+        assert_eq!(psx_pixel(&ped, 0, 0)[..3], ped_colour(1));
+        assert_eq!(psx_pixel(&ped, 1, 0)[..3], ped_colour(2));
+        assert_eq!(psx_pixel(&ped, 3, 1)[..3], ped_colour(8));
+        assert_eq!(psx_pixel(&ped, 0, 0)[3], 255);
+
+        // Car: mirrored 8-bit, stored two bytes wide, padded for its deltas.
+        let car = sty.parse_sprite(&palettes, 0).unwrap();
+        assert_eq!((car.width, car.height), (10, 2));
+        assert_eq!(psx_pixel(&car, 3, 0)[..3], car_colour(1));
+        assert_eq!(psx_pixel(&car, 6, 0)[..3], car_colour(1));
+        assert_eq!(psx_pixel(&car, 5, 1), [0, 0, 0, 0]);
+
+        // The mission font's '!' matches the signature and decodes 4-bit.
+        let bang = sty.parse_font_glyph(&palettes, 1, 0).unwrap();
+        assert_eq!((bang.width, bang.height), (3, 16));
+        assert_eq!(psx_pixel(&bang, 0, 0)[..3], ped_colour(1));
+        assert_eq!(psx_pixel(&bang, 1, 0), [0, 0, 0, 0]);
+
+        // Font remaps are not part of PlayStation files.
+        assert_eq!(palettes.counts[7], 0);
+    }
+
+    #[test]
+    fn applies_synthetic_playstation_deltas() {
+        let data = synthetic_ps1();
+        let sty = StyFile::parse(&data).unwrap();
+        let palettes = sty.extract_palette_data().unwrap();
+        let car_colour = |index: u8| psx_rgb15(u16::from(index));
+
+        // Two pieces: the first lands on the car, the second sticks out past
+        // its right side.
+        assert_eq!(sty.car_deltas(0).len(), 2);
+        assert_eq!(sty.car_delta_count(0), 2);
+
+        let overlay = sty
+            .parse_sprite_with_deltas(&palettes, 0, SpritePalette::Own, &[0, 1], true)
+            .unwrap();
+        assert_eq!((overlay.width, overlay.height), (10, 2));
+        assert_eq!(psx_pixel(&overlay, 4, 0)[..3], car_colour(5));
+        assert_eq!(psx_pixel(&overlay, 5, 1)[..3], car_colour(5));
+        assert_eq!(psx_pixel(&overlay, 8, 0)[..3], car_colour(6));
+        assert_eq!(psx_pixel(&overlay, 9, 1)[..3], car_colour(6));
+        assert_eq!(psx_pixel(&overlay, 3, 0)[..3], car_colour(1));
+        assert_eq!(psx_pixel(&overlay, 0, 0), [0, 0, 0, 0]);
+
+        // Delta-only view: cropped to the changed pixels.
+        let only = sty
+            .parse_sprite_with_deltas(&palettes, 0, SpritePalette::Own, &[0, 1], false)
+            .unwrap();
+        assert_eq!((only.width, only.height), (6, 2));
+        assert_eq!(psx_pixel(&only, 0, 0)[..3], car_colour(5));
+        assert_eq!(psx_pixel(&only, 4, 0)[..3], car_colour(6));
+        assert_eq!(psx_pixel(&only, 4, 1)[..3], car_colour(6));
+
+        // A single delta shows just that piece.
+        let single = sty
+            .parse_sprite_with_deltas(&palettes, 0, SpritePalette::Own, &[1], false)
+            .unwrap();
+        assert_eq!((single.width, single.height), (2, 2));
+        assert_eq!(psx_pixel(&single, 0, 0)[..3], car_colour(6));
+
+        // A car remap recolours the car and its deltas alike. The remap
+        // palette inverts its red channel.
+        let remapped = sty
+            .parse_sprite_with_deltas(&palettes, 0, SpritePalette::CarRemap(0), &[1], false)
+            .unwrap();
+        assert_eq!(psx_pixel(&remapped, 0, 0)[..3], psx_rgb15(25));
+    }
+
+    #[test]
+    fn decodes_synthetic_playstation_tiles() {
+        let data = synthetic_ps1();
+        let sty = StyFile::parse(&data).unwrap();
+        let palettes = sty.extract_palette_data().unwrap();
+
+        let tile = sty.parse_tile(&palettes, 0).unwrap();
+        assert_eq!((tile.width, tile.height), (32, 32));
+        assert_eq!(psx_pixel(&tile, 0, 0)[..3], psx_rgb15(1));
+        assert_eq!(psx_pixel(&tile, 4, 3)[..3], psx_rgb15(8));
+
+        // Tile 1 is empty; tiles of the other blocks are transparent.
+        let empty = sty.parse_tile(&palettes, 1).unwrap();
+        assert_eq!(psx_pixel(&empty, 0, 0), [0, 0, 0, 0]);
+        let other_block = sty.parse_tile(&palettes, 64).unwrap();
+        assert_eq!(psx_pixel(&other_block, 0, 0), [0, 0, 0, 0]);
+
+        // Tile palettes are appended after the file palettes.
+        assert_eq!(
+            palettes.physical_palette(palettes.tile_virtual_palette(0)),
+            Some(232)
+        );
+    }
+
+    #[test]
+    fn groups_synthetic_playstation_tiles_by_material() {
+        let data = synthetic_ps1();
+        let sty = StyFile::parse(&data).unwrap();
+        let groups = sty.tile_groups();
+        assert_eq!(groups[1], 2);
+        assert_eq!(groups[2], 3);
+        assert_eq!(groups[0], 0);
     }
 
     fn sprite_table_entry(data_ptr: u32, width: u8, height: u8) -> [u8; 8] {

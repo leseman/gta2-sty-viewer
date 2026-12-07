@@ -28,7 +28,8 @@
 //! counts, `PALX` maps virtual palettes to physical palettes and `PPAL`
 //! stores the physical palettes as BGRA columns in 64 KiB pages. On
 //! PlayStation, every sprite names its palette directly and the palette
-//! lines sit before the tile data as 256-entry 15-bit colours.
+//! lines (256-entry 15-bit colours) start a fixed 7½ sprite pages after the
+//! sprite data — the video memory layout — and run to the tile data.
 
 const TILE_WIDTH: usize = 64;
 const TILE_HEIGHT: usize = 64;
@@ -39,6 +40,9 @@ const TILE_ID_COUNT: usize = 1024;
 
 /// PlayStation sprite pages are 64 KiB, 256 bytes by 256 rows.
 const PSX_PAGE_SIZE: usize = 0x10000;
+/// The sprite pages span seven full pages and half an eighth; the palette
+/// lines are uploaded right after them in video memory, in every city.
+const PSX_SPRITE_REGION_SIZE: usize = 7 * PSX_PAGE_SIZE + PSX_PAGE_SIZE / 2;
 /// PlayStation tile blocks: 6 blocks of 0x8800 bytes end every PS1 file.
 const PSX_TILE_BLOCKS: usize = 6;
 const PSX_TILE_BLOCK_SIZE: usize = 0x8800;
@@ -2350,23 +2354,31 @@ fn parse_psx_tables(data: &[u8]) -> Result<PsxTables, String> {
     if tile_base <= pixel_base {
         return Err("PlayStation STY file is too small".to_string());
     }
-    let palette_base = tile_base
-        .checked_sub(palette_count * PSX_PALETTE_SIZE)
-        .ok_or_else(|| "PlayStation STY palette table is too large".to_string())?;
-    if palette_base < pixel_base {
-        return Err("PlayStation STY palettes overlap the sprite data".to_string());
+    // The palettes sit at a fixed point of the video memory layout, 7½ pages
+    // after the sprite data, not at a fixed distance from the tiles: the
+    // shipped STE file is 96 bytes shorter than 298 palette lines plus the
+    // sprite pages would need, so anchoring them at the tile data shifted
+    // every palette by 96 bytes.
+    let palette_base = pixel_base + PSX_SPRITE_REGION_SIZE;
+    if palette_base >= tile_base {
+        return Err("PlayStation STY palette table overlaps the tile data".to_string());
     }
 
-    // The palette lines themselves.
+    // The palette lines themselves. The file may end before the last line
+    // does (STE clips the final line with the tile data); missing entries
+    // read as transparent black.
     let mut palettes = Vec::with_capacity(palette_count);
     for palette in 0..palette_count {
         let base = palette_base + palette * PSX_PALETTE_SIZE;
         let mut colours = Vec::with_capacity(256);
         for colour in 0..256 {
-            colours.push(
-                psx_u16(data, base + colour * 2)
-                    .ok_or("PlayStation STY palette data is truncated")?,
-            );
+            let offset = base + colour * 2;
+            let value = if offset + 2 <= tile_base {
+                psx_u16(data, offset).ok_or("PlayStation STY palette data is truncated")?
+            } else {
+                0
+            };
+            colours.push(value);
         }
         palettes.push(colours);
     }
@@ -2659,19 +2671,19 @@ pub(crate) fn synthetic_ps1() -> Vec<u8> {
     data.extend_from_slice(&1u16.to_le_bytes());
     data.extend_from_slice(&0xFFFFu16.to_le_bytes());
     // Palette numbers: one per sprite, then remaps, ending in zero. The car
-    // uses 8-bit palette 230, the peds 16-colour palette 229, the glyphs
-    // 16-colour palette 231; 37 car remaps (palette 228), one ped remap, then
-    // the car remaps again. The file stores 232 palette lines, so the highest
-    // number must be 231 for the palette table to end at the tile data.
-    for palette in [230u16, 229, 229, 231, 231, 231, 231, 231] {
+    // uses 8-bit palette 294, the peds 16-colour palette 293, the glyphs
+    // 16-colour palette 295; 37 car remaps (palette 292), one ped remap, then
+    // the car remaps again. The file stores 296 palette lines after the 7½
+    // sprite pages, so the highest number must be 295.
+    for palette in [294u16, 293, 293, 295, 295, 295, 295, 295] {
         data.extend_from_slice(&palette.to_le_bytes());
     }
     for _ in 0..37 {
-        data.extend_from_slice(&228u16.to_le_bytes());
+        data.extend_from_slice(&292u16.to_le_bytes());
     }
-    data.extend_from_slice(&229u16.to_le_bytes());
+    data.extend_from_slice(&293u16.to_le_bytes());
     for _ in 0..37 {
-        data.extend_from_slice(&228u16.to_le_bytes());
+        data.extend_from_slice(&292u16.to_le_bytes());
     }
     data.extend_from_slice(&0u16.to_le_bytes());
 
@@ -2755,8 +2767,8 @@ pub(crate) fn synthetic_ps1() -> Vec<u8> {
     // End of the tables.
     data.extend_from_slice(&0xFFFFu32.to_le_bytes());
 
-    // Sprite pages: eight 64 KiB pages.
-    let mut pixel = vec![0u8; 8 * PSX_PAGE_SIZE];
+    // Sprite pages: seven full pages and half an eighth.
+    let mut pixel = vec![0u8; PSX_SPRITE_REGION_SIZE];
     let set = |pixel: &mut Vec<u8>, y: usize, x: usize, value: u8| {
         pixel[y * 256 + x] = value;
     };
@@ -2787,11 +2799,11 @@ pub(crate) fn synthetic_ps1() -> Vec<u8> {
     }
     data.extend_from_slice(&pixel);
 
-    // Palette lines: 232 lines of 256 15-bit colours. Palettes 229 and 231
-    // hold 16 distinct colours plus one filler; 228 and 230 hold 256 distinct
+    // Palette lines: 296 lines of 256 15-bit colours. Palettes 293 and 295
+    // hold 16 distinct colours plus one filler; 292 and 294 hold 256 distinct
     // colours (8-bit), with the remap palette inverted so remaps are visible.
-    let mut palettes = vec![0u16; 232 * 256];
-    for palette in [229usize, 231] {
+    let mut palettes = vec![0u16; 296 * 256];
+    for palette in [293usize, 295] {
         for (colour, value) in palettes[palette * 256..(palette + 1) * 256]
             .iter_mut()
             .enumerate()
@@ -2799,7 +2811,7 @@ pub(crate) fn synthetic_ps1() -> Vec<u8> {
             *value = if colour < 16 { colour as u16 } else { 0x7FFF };
         }
     }
-    for (palette, invert) in [(230usize, false), (228usize, true)] {
+    for (palette, invert) in [(294usize, false), (292usize, true)] {
         for (colour, value) in palettes[palette * 256..(palette + 1) * 256]
             .iter_mut()
             .enumerate()
@@ -2852,6 +2864,7 @@ mod tests {
         let Ok(entries) = std::fs::read_dir(&directory) else {
             return;
         };
+        let mut first_car_palettes = Vec::new();
         for entry in entries.flatten() {
             let path = entry.path();
             if path
@@ -2888,6 +2901,14 @@ mod tests {
                 sty.extract_palette_data().unwrap().physical_palette_count()
                     - (PSX_TILE_BLOCKS * PSX_TILES_PER_BLOCK)
             );
+            // The cities share their palette table, so every file must decode
+            // the same palette 1 (an early car palette). This guards against
+            // a file whose palette table start was located wrongly.
+            let palettes = sty.extract_palette_data().expect("palette data");
+            first_car_palettes.push((
+                name.clone(),
+                palettes.rgb_palette(palettes.sprite_virtual_palette(3)),
+            ));
 
             let palettes = sty.extract_palette_data().expect("palette data");
             assert_eq!(palettes.physical_palette_count(), 298 + 384);
@@ -2931,6 +2952,17 @@ mod tests {
                 );
             }
         }
+
+        // All files must have decoded the same shared palette table.
+        if first_car_palettes.len() > 1 {
+            let (_, reference) = &first_car_palettes[0];
+            for (name, palette) in &first_car_palettes {
+                assert_eq!(
+                    palette, reference,
+                    "{name} decodes a different palette table"
+                );
+            }
+        }
     }
 
     fn push_section(data: &mut Vec<u8>, kind: &[u8; 4], section_data: &[u8]) {
@@ -2966,17 +2998,17 @@ mod tests {
         assert_eq!(sty.object_infos(), Vec::new());
         assert_eq!(
             sty.table_summary(),
-            "8 sprites, 2 fonts, 232 palettes, 384 tiles"
+            "8 sprites, 2 fonts, 296 palettes, 384 tiles"
         );
 
         let palettes = sty.extract_palette_data().unwrap();
         assert_eq!(palettes.counts, [384, 8, 37, 1, 0, 0, 0, 0]);
         assert_eq!(palettes.bases[..4], [0, 384, 392, 429]);
-        assert_eq!(palettes.physical_palette_count(), 232 + 384);
-        assert_eq!(palettes.physical_palette(0), Some(232));
-        assert_eq!(palettes.physical_palette(384), Some(230));
-        assert_eq!(palettes.physical_palette(385), Some(229));
-        assert_eq!(palettes.physical_palette(384 + 8), Some(228));
+        assert_eq!(palettes.physical_palette_count(), 296 + 384);
+        assert_eq!(palettes.physical_palette(0), Some(296));
+        assert_eq!(palettes.physical_palette(384), Some(294));
+        assert_eq!(palettes.physical_palette(385), Some(293));
+        assert_eq!(palettes.physical_palette(384 + 8), Some(292));
     }
 
     #[test]
@@ -3082,7 +3114,7 @@ mod tests {
         // Tile palettes are appended after the file palettes.
         assert_eq!(
             palettes.physical_palette(palettes.tile_virtual_palette(0)),
-            Some(232)
+            Some(296)
         );
     }
 

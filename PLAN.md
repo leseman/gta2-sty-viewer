@@ -200,7 +200,10 @@ for this file.
 - [x] Normalise PlayStation data to the PC model: sprite categories, sprite
       index records, fonts, `CARI` records, `SPEC` lists, `RECY`, palettes
       (15-bit lines converted to the physical palette layout, tile palettes
-      appended) and 32×32 tiles with per-tile palettes.
+      appended) and 32×32 tiles with per-tile palettes. The palette table
+      starts a fixed 7½ sprite pages after the sprite data (the video memory
+      layout), not at a fixed distance from the tiles — STE's file is 96
+      bytes shorter than the other two, which had shifted all its colours.
 - [x] Decode 4-bit pixels (low nibble left), 8-bit car sprites (chosen by
       their palette), mirrored car halves and 1×1 glyph placeholders.
 - [x] Convert image-based car delta pieces into the PC's changed-pixel runs

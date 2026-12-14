@@ -4,10 +4,14 @@
 # macOS
 .DS_Store
 
-# Local GTA2 data. This repository must never contain game assets.
+# Local GTA2/GTA1 data. This repository must never contain game assets.
 /data/
 *.sty
 *.STY
+*.g24
+*.G24
+*.gry
+*.GRY
 *.gmp
 *.GMP
 *.scr

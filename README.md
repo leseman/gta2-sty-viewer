@@ -5,11 +5,14 @@ A standalone viewer for GTA2 `.sty` style files. It also supports the infamous
 it has no tiles, cars or map sections and uses a different font layout. It
 also opens the PlayStation city styles (`BIL.STY`, `STE.STY` and `WIL.STY`
 from the PS1 discs), whose table layout, 4-bit pixels, mirrored car sprites
-and image-based car deltas differ from the PC files.
+and image-based car deltas differ from the PC files. GTA1 `.g24` and `.gry`
+style files (`style001-003.g24` / `.gry`) are supported too, showing the
+decoded 64×64 side and lid tiles.
 
 > **No game data is included in this repository.** You must own a copy of GTA2
-> and point the viewer at your own `.sty` file. The `.gitignore` deliberately
-> excludes `.sty`, `.gmp`, `.scr`, `.gxt`, audio, movie and other game assets.
+> (or GTA1) and point the viewer at your own style file. The `.gitignore`
+> deliberately excludes `.sty`, `.g24`, `.gry`, `.gmp`, `.scr`, `.gxt`, audio,
+> movie and other game assets.
 
 ## Features
 
@@ -27,6 +30,9 @@ and image-based car deltas differ from the PC files.
   offset, palette and zoomed preview for each sprite;
 - browse the 992 city-style tiles in `wil.sty`, `ste.sty` and `bil.sty`, with
   the correct paged tile decoding, per-tile palettes and a zoomed inspector;
+- open GTA1 `.g24` (24-bit) and `.gry` (8-bit) style files and browse their
+  decoded 64×64 side and lid tiles (slots 0–255 side, 256+ lid), with a
+  zoomed inspector and PNG/BMP export;
 - open the PlayStation city styles (`BIL.STY`, `STE.STY`, `WIL.STY`) as well:
   their tables, 4-bit pixels, 8-bit mirrored car sprites, 32×32 tiles with
   their own palettes, per-sprite palettes and image-based car deltas are

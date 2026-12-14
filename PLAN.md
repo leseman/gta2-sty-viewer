@@ -214,10 +214,27 @@ for this file.
 - [x] Test with a synthetic PlayStation file and, when the user points
       `STY_VIEWER_PS1_DATA` at their own files, against the real ones.
 
+### Phase 13 — GTA1 G24/GRY styles (done)
+
+- [x] Port the G24/GRY parser + tile decoder from the GMP viewer into
+      `src/gta1.rs` (no `gta2-rs` dependency; produces `StySprite` tiles).
+- [x] Detect G24 (version 336) / GRY (version 325) in `load_path` when STY
+      parsing fails; `.g24`/`.gry` added to the Open dialog filters.
+- [x] Tiles tab shows the decoded atlas (slots 0–255 side, 256+ lid) with
+      inspector, zoom and PNG/BMP export; STY-only tabs are hidden for GTA1
+      files.
+- [x] Overview tab shows the G24/GRY header inventory (side/lid/aux tile
+      counts, atlas slots, file size, format label).
+- [x] GRY palette is 6-bit VGA DAC, scaled to 8-bit with bit replication.
+- [x] Tests: synthetic G24/GRY round-trip, retail `style001-003.g24/.gry`
+      via `STY_VIEWER_GTA1_DATA`, UI smoke test for the GTA1 Tiles/Overview
+      tabs.
+
 ## Data policy and `.gitignore`
 
-The following are ignored: `/data/`, `*.sty`, `*.gmp`, `*.scr`, `*.gxt`,
-`*.sdt`, `*.raw`, `*.wav`, `*.bik`, plus `/target/` and editor state.
+The following are ignored: `/data/`, `*.sty`, `*.gmp`, `*.g24`, `*.gry`,
+`*.scr`, `*.gxt`, `*.sdt`, `*.raw`, `*.wav`, `*.bik`, plus `/target/` and
+editor state.
 
 Never commit a file from a GTA2 installation. The viewer reads the user's own
 file from an arbitrary path.

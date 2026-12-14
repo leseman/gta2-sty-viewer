@@ -4,12 +4,14 @@
 //! browses tiles, fonts, sprites and palettes, and renders text with the
 //! original bitmap fonts. It never contains or downloads game data.
 
+mod gta1;
 mod sty;
 
 use eframe::egui::{
     self, Color32, ColorImage, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, TextureHandle,
     TextureOptions, Vec2,
 };
+use gta1::Gta1Style;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use sty::{
@@ -226,6 +228,7 @@ struct App {
     loaded_path: Option<PathBuf>,
     file_size: usize,
     sty: Option<StyFile>,
+    gta1: Option<Gta1Style>,
     palettes: Option<PaletteData>,
     error: Option<String>,
     notice: Option<String>,
@@ -289,6 +292,7 @@ impl App {
             loaded_path: None,
             file_size: 0,
             sty: None,
+            gta1: None,
             palettes: None,
             error: None,
             notice: None,
@@ -366,6 +370,7 @@ impl App {
             Err(error) => {
                 self.file_size = 0;
                 self.sty = None;
+                self.gta1 = None;
                 self.palettes = None;
                 self.glyph_textures.clear();
                 self.glyph_visibility.clear();
@@ -394,6 +399,7 @@ impl App {
                 self.error = palettes.is_none().then(|| {
                     "Palette sections are missing; sprites and tiles cannot be decoded.".to_string()
                 });
+                self.gta1 = None;
                 self.sty = Some(sty);
                 self.palettes = palettes;
                 self.car_infos = self
@@ -435,34 +441,78 @@ impl App {
                     .unwrap_or_default();
                 self.tile_group_filter = None;
             }
-            Err(error) => {
-                self.sty = None;
-                self.palettes = None;
-                self.glyph_textures.clear();
-                self.glyph_visibility.clear();
-                self.sprite_textures.clear();
-                self.vehicle_delta_textures.clear();
-                self.tile_textures.clear();
-                self.tile_groups.clear();
-                self.car_infos.clear();
-                self.object_infos.clear();
-                self.sprite_category_filter = None;
+            Err(sty_error) => match gta1::parse_style(&data) {
+                Ok(gta1_style) => {
+                    let notice = format!(
+                        "Loaded as GTA1 {} — showing {} tiles ({} side, {} lid).",
+                        gta1_style.kind.label(),
+                        gta1_style.tile_count(),
+                        gta1_style.side_tile_count(),
+                        gta1_style.lid_tile_count(),
+                    );
+                    self.sty = None;
+                    self.palettes = None;
+                    self.gta1 = Some(gta1_style);
+                    self.glyph_textures.clear();
+                    self.glyph_visibility.clear();
+                    self.sprite_textures.clear();
+                    self.vehicle_delta_textures.clear();
+                    self.tile_textures.clear();
+                    self.tile_groups.clear();
+                    self.tile_group_filter = None;
+                    self.car_infos.clear();
+                    self.object_infos.clear();
+                    self.sprite_category_filter = None;
+                    self.sprite_palette = SpritePalette::Own;
+                    self.selected_vehicle = 0;
+                    self.vehicle_deltas.clear();
+                    self.font_remap = None;
+                    self.selected_font = 0;
+                    self.selected_glyph = 0;
+                    self.selected_sprite = 0;
+                    self.selected_tile = 0;
+                    self.selected_virtual_palette = 0;
+                    self.selected_physical_palette = 0;
+                    self.selected_palette_item = None;
+                    remember_last_path(&path);
+                    self.loaded_path = Some(path);
+                    self.error = None;
+                    self.notice = Some(notice);
+                    self.tab = Tab::Tiles;
+                }
+                Err(_) => {
+                    self.sty = None;
+                    self.gta1 = None;
+                    self.palettes = None;
+                    self.glyph_textures.clear();
+                    self.glyph_visibility.clear();
+                    self.sprite_textures.clear();
+                    self.vehicle_delta_textures.clear();
+                    self.tile_textures.clear();
+                    self.tile_groups.clear();
+                    self.car_infos.clear();
+                    self.object_infos.clear();
+                    self.sprite_category_filter = None;
 
-                self.sprite_palette = SpritePalette::Own;
-                self.selected_vehicle = 0;
-                self.vehicle_deltas.clear();
-                self.font_remap = None;
-                self.loaded_path = Some(path);
-                self.notice = None;
-                self.error = Some(error);
-            }
+                    self.sprite_palette = SpritePalette::Own;
+                    self.selected_vehicle = 0;
+                    self.vehicle_deltas.clear();
+                    self.font_remap = None;
+                    self.loaded_path = Some(path);
+                    self.notice = None;
+                    self.error = Some(sty_error);
+                }
+            },
         }
     }
 
     fn browse_for_file(&mut self) {
         let mut dialog = rfd::FileDialog::new()
-            .set_title("Open a GTA2 STY file")
+            .set_title("Open a style file")
+            .add_filter("All style files", &["sty", "g24", "gry"])
             .add_filter("GTA2 STY files", &["sty"])
+            .add_filter("GTA1 G24 files (24-bit)", &["g24"])
+            .add_filter("GTA1 GRY files (8-bit)", &["gry"])
             .add_filter("All files", &["*"]);
         if let Some(parent) = self.loaded_path.as_ref().and_then(|path| path.parent()) {
             dialog = dialog.set_directory(parent);
@@ -636,6 +686,34 @@ impl App {
             sprite.width as u32,
             sprite.height as u32,
             sprite.pixels,
+            self.export_format,
+        );
+        self.report_export(path, result);
+    }
+
+    fn export_gta1_tile_image(&mut self, index: usize) {
+        let Some(tile) = self.gta1.as_ref().and_then(|gta1| gta1.tile(index)) else {
+            self.error = Some("This tile cannot be decoded.".to_string());
+            self.notice = None;
+            return;
+        };
+        if !tile.has_visible_pixels() {
+            self.error = Some("This tile has no visible pixels to export.".to_string());
+            self.notice = None;
+            return;
+        }
+        let Some(path) = save_image_dialog(
+            &format!("gta1-tile-{index}.{}", self.export_format.extension()),
+            "Save tile image",
+            self.export_format,
+        ) else {
+            return;
+        };
+        let result = write_image(
+            &path,
+            tile.width as u32,
+            tile.height as u32,
+            tile.pixels.clone(),
             self.export_format,
         );
         self.report_export(path, result);
@@ -922,10 +1000,13 @@ impl App {
             return Some(texture.clone());
         }
 
-        let tile = self
-            .sty
-            .as_ref()?
-            .parse_tile(self.palettes.as_ref()?, index)?;
+        let tile = if let Some(gta1) = self.gta1.as_ref() {
+            gta1.tile(index)?.clone()
+        } else {
+            self.sty
+                .as_ref()?
+                .parse_tile(self.palettes.as_ref()?, index)?
+        };
         if !tile.has_visible_pixels() {
             return None;
         }
@@ -1014,13 +1095,21 @@ impl App {
                     self.go_forward();
                 }
                 ui.separator();
-                ui.selectable_value(&mut self.tab, Tab::Fonts, "Fonts");
-                ui.selectable_value(&mut self.tab, Tab::Sprites, "Sprites");
-                ui.selectable_value(&mut self.tab, Tab::Vehicles, "Vehicles");
+                let gta1_loaded = self.gta1.is_some();
+                if !gta1_loaded {
+                    ui.selectable_value(&mut self.tab, Tab::Fonts, "Fonts");
+                    ui.selectable_value(&mut self.tab, Tab::Sprites, "Sprites");
+                    ui.selectable_value(&mut self.tab, Tab::Vehicles, "Vehicles");
+                }
                 ui.selectable_value(&mut self.tab, Tab::Tiles, "Tiles");
-                ui.selectable_value(&mut self.tab, Tab::Palettes, "Palettes");
-                ui.selectable_value(&mut self.tab, Tab::Text, "Text");
+                if !gta1_loaded {
+                    ui.selectable_value(&mut self.tab, Tab::Palettes, "Palettes");
+                    ui.selectable_value(&mut self.tab, Tab::Text, "Text");
+                }
                 ui.selectable_value(&mut self.tab, Tab::Overview, "Overview");
+                if gta1_loaded && !matches!(self.tab, Tab::Tiles | Tab::Overview) {
+                    self.tab = Tab::Tiles;
+                }
 
                 if let Some(path) = &self.loaded_path {
                     ui.separator();
@@ -1033,6 +1122,11 @@ impl App {
                         self.sty
                             .as_ref()
                             .map(sty_format_label)
+                            .or_else(|| {
+                                self.gta1
+                                    .as_ref()
+                                    .map(|style| style.kind.label().to_string())
+                            })
                             .unwrap_or_else(|| "not parsed".to_string()),
                     ));
                 }
@@ -2724,10 +2818,16 @@ impl App {
     }
 
     fn tile_grid(&mut self, ui: &mut egui::Ui) {
+        // GTA1 G24/GRY path: tiles come from the decoded atlas.
+        if self.gta1.is_some() {
+            return self.gta1_tile_grid(ui);
+        }
         let Some(sty) = &self.sty else {
             ui.heading("No file loaded");
             ui.add_space(8.0);
-            ui.label("Open a .sty file with the field above, or drag one onto this window.");
+            ui.label(
+                "Open a .sty or .g24/.gry file with the field above, or drag one onto this window.",
+            );
             return;
         };
         let total = sty.tile_count();
@@ -2827,6 +2927,54 @@ impl App {
         });
     }
 
+    /// Tile grid for a GTA1 G24/GRY file: slots 0..=255 are side tiles,
+    /// 256+ are lid tiles. Slot 0 is transparent (face byte 0 = no face).
+    fn gta1_tile_grid(&mut self, ui: &mut egui::Ui) {
+        let (total, side, lid) = {
+            let Some(gta1) = &self.gta1 else {
+                ui.heading("No file loaded");
+                return;
+            };
+            (
+                gta1.tile_count(),
+                gta1.side_tile_count(),
+                gta1.lid_tile_count(),
+            )
+        };
+        if total == 0 {
+            ui.heading("No tiles");
+            return;
+        }
+        if self.selected_tile >= total {
+            self.selected_tile = total - 1;
+        }
+
+        ui.horizontal(|ui| {
+            ui.heading("Tiles");
+            ui.label(format!(
+                "{total} slots  •  64 × 64 pixels each  •  {side} side + {lid} lid file tiles"
+            ));
+        });
+        ui.label("Slots 0–255 = side faces, 256+ = lid (top) faces. Slot 0 is transparent.");
+        ui.label("Click a tile to inspect it. Checkerboard = transparency.");
+        ui.add_space(4.0);
+
+        let columns = ((ui.available_width() / (GLYPH_CELL + 14.0)).floor() as usize).max(1);
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            egui::Grid::new("gta1-tile-grid")
+                .num_columns(columns)
+                .spacing([6.0, 6.0])
+                .show(ui, |ui| {
+                    for (position, index) in (0..total).enumerate() {
+                        if position > 0 && position % columns == 0 {
+                            ui.end_row();
+                        }
+                        self.tile_cell(ui, index);
+                    }
+                });
+        });
+    }
+
     fn tile_cell(&mut self, ui: &mut egui::Ui, index: usize) {
         ui.vertical(|ui| {
             let (rect, response) = ui.allocate_exact_size(Vec2::splat(GLYPH_CELL), Sense::click());
@@ -2871,6 +3019,93 @@ impl App {
     fn tile_inspector_inner(&mut self, ui: &mut egui::Ui) {
         ui.heading("Tile inspector");
         ui.add_space(4.0);
+
+        // GTA1 G24/GRY path.
+        if self.gta1.is_some() {
+            let (total, side_count, lid_count, aux_count) = {
+                let gta1 = self.gta1.as_ref().unwrap();
+                (
+                    gta1.tile_count(),
+                    gta1.side_tile_count(),
+                    gta1.lid_tile_count(),
+                    gta1.aux_tile_count(),
+                )
+            };
+            let index = self.selected_tile.min(total.saturating_sub(1));
+            let kind_label = if index < 256 { "side" } else { "lid" };
+            let face_byte = if index < 256 {
+                index as u16
+            } else {
+                (index - 256) as u16
+            };
+            ui.label(RichText::new(format!("Tile {index}")).heading());
+            ui.add_space(4.0);
+            egui::Grid::new("gta1-tile-metadata")
+                .num_columns(2)
+                .spacing([10.0, 4.0])
+                .show(ui, |ui| {
+                    ui.label("Atlas slot");
+                    ui.monospace(index.to_string());
+                    ui.end_row();
+                    ui.label("Face type");
+                    ui.monospace(kind_label.to_string());
+                    ui.end_row();
+                    ui.label("Face byte");
+                    ui.monospace(face_byte.to_string());
+                    ui.end_row();
+                    ui.label("Size");
+                    ui.monospace("64 × 64".to_string());
+                    ui.end_row();
+                    ui.label("Side tiles");
+                    ui.monospace(side_count.to_string());
+                    ui.end_row();
+                    ui.label("Lid tiles");
+                    ui.monospace(lid_count.to_string());
+                    ui.end_row();
+                    ui.label("Aux tiles");
+                    ui.monospace(aux_count.to_string());
+                    ui.end_row();
+                });
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.label("Zoom");
+                ui.add(egui::Slider::new(&mut self.tile_zoom, 1.0..=8.0).integer());
+            });
+            let has_tile = self.gta1.as_ref().is_some_and(|g| g.tile(index).is_some());
+            if has_tile {
+                if let Some(texture) = self.ensure_tile_texture(ui.ctx(), index) {
+                    let zoom = self.tile_zoom;
+                    let size = Vec2::splat(64.0 * zoom);
+                    let area = Vec2::new(
+                        ui.available_width().max(size.x + 16.0),
+                        (size.y + 16.0).max(80.0),
+                    );
+                    let (rect, _) = ui.allocate_exact_size(area, Sense::hover());
+                    let image_rect = Rect::from_center_size(rect.center(), size);
+                    paint_checkerboard(ui, image_rect.expand(8.0), 8.0);
+                    egui::Image::from_texture((texture.id(), size))
+                        .texture_options(TextureOptions::NEAREST)
+                        .paint_at(ui, image_rect);
+                    ui.painter().rect_stroke(
+                        image_rect,
+                        0.0,
+                        Stroke::new(1.0_f32, Color32::from_gray(110)),
+                        StrokeKind::Outside,
+                    );
+                    ui.add_space(4.0);
+                    ui.label(format!("64 × 64 pixels, shown at {:.1}×", zoom));
+                }
+            }
+            ui.separator();
+            export_format_selector(ui, self, "gta1-tile-export-format");
+            if ui
+                .button(format!("Save {}…", self.export_format.label()))
+                .clicked()
+            {
+                self.export_gta1_tile_image(index);
+            }
+            return;
+        }
 
         let metadata = {
             let Some(sty) = self.sty.as_ref() else {
@@ -3671,10 +3906,49 @@ impl App {
     }
 
     fn overview(&mut self, ui: &mut egui::Ui) {
+        // GTA1 G24/GRY overview.
+        if let Some(gta1) = &self.gta1 {
+            ui.heading("File overview");
+            ui.add_space(4.0);
+            egui::Grid::new("gta1-overview")
+                .num_columns(2)
+                .spacing([14.0, 5.0])
+                .show(ui, |ui| {
+                    ui.label("Path");
+                    ui.monospace(
+                        self.loaded_path
+                            .as_ref()
+                            .map(|path| path.display().to_string())
+                            .unwrap_or_default(),
+                    );
+                    ui.end_row();
+                    ui.label("Format");
+                    ui.monospace(gta1.kind.label().to_string());
+                    ui.end_row();
+                    ui.label("File size");
+                    ui.monospace(format_bytes(self.file_size));
+                    ui.end_row();
+                    ui.label("Side tiles");
+                    ui.monospace(gta1.side_tile_count().to_string());
+                    ui.end_row();
+                    ui.label("Lid tiles");
+                    ui.monospace(gta1.lid_tile_count().to_string());
+                    ui.end_row();
+                    ui.label("Aux tiles");
+                    ui.monospace(gta1.aux_tile_count().to_string());
+                    ui.end_row();
+                    ui.label("Atlas slots");
+                    ui.monospace(gta1.tile_count().to_string());
+                    ui.end_row();
+                });
+            return;
+        }
         let Some(sty) = &self.sty else {
             ui.heading("No file loaded");
             ui.add_space(8.0);
-            ui.label("Open a .sty file with the field above, or drag one onto this window.");
+            ui.label(
+                "Open a .sty or .g24/.gry file with the field above, or drag one onto this window.",
+            );
             return;
         };
 
@@ -4214,7 +4488,12 @@ impl App {
                 self.select_vehicle(visible[next_position]);
             }
             Tab::Tiles => {
-                let count = self.sty.as_ref().map(|sty| sty.tile_count()).unwrap_or(0);
+                let count = self
+                    .gta1
+                    .as_ref()
+                    .map(|gta1| gta1.tile_count())
+                    .or_else(|| self.sty.as_ref().map(|sty| sty.tile_count()))
+                    .unwrap_or(0);
                 if count > 0 {
                     self.selected_tile =
                         (self.selected_tile as isize + step).rem_euclid(count as isize) as usize;
@@ -5779,5 +6058,72 @@ mod ui_tests {
                 }
             });
         }
+    }
+
+    #[test]
+    fn gta1_tabs_render_without_panicking() {
+        // Build a synthetic G24 via the gta1 module's test helper path:
+        // parse a synthetic GRY (smaller) through the public API.
+        let data = gta1_test_synthetic_gry();
+        let style = gta1::parse_style(&data).unwrap();
+        assert_eq!(style.kind, gta1::Gta1Kind::Gry);
+        assert!(style.tile_count() > 256);
+
+        let mut app = App::new_inner(None, false);
+        app.file_size = data.len();
+        app.gta1 = Some(style);
+        app.tab = Tab::Tiles;
+
+        let ctx = egui::Context::default();
+        for tab in [Tab::Tiles, Tab::Overview] {
+            app.tab = tab;
+            run_frame(&ctx, |ui| match tab {
+                Tab::Tiles => app.tiles_tab(ui),
+                Tab::Overview => {
+                    egui::CentralPanel::default().show(ui, |ui| app.overview(ui));
+                }
+                _ => {}
+            });
+        }
+    }
+
+    /// Build a small synthetic GRY file for UI tests (mirrors gta1::tests).
+    fn gta1_test_synthetic_gry() -> Vec<u8> {
+        const TILE_BYTES: usize = 4096;
+        let side_tiles = 4usize;
+        let lid_tiles = 2usize;
+        let total_blocks = side_tiles + lid_tiles;
+        let extra = (4 - (total_blocks % 4)) % 4;
+        let tile_data_size = (total_blocks + extra) * TILE_BYTES;
+
+        let mut data = Vec::new();
+        let fields: [u32; 13] = [
+            gta1::GRY_VERSION,
+            (side_tiles * TILE_BYTES) as u32,
+            (lid_tiles * TILE_BYTES) as u32,
+            0,
+            0,
+            768,
+            65536,
+            1024,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ];
+        for field in &fields {
+            data.extend_from_slice(&field.to_le_bytes());
+        }
+        let tile_data = vec![1u8; tile_data_size];
+        data.extend_from_slice(&tile_data);
+        data.extend_from_slice(&vec![32u8; 768]); // palette: all mid-grey 6-bit
+        let mut remaps = vec![0u8; 65536];
+        for (i, byte) in remaps.iter_mut().enumerate().take(256) {
+            *byte = i as u8;
+        }
+        data.extend_from_slice(&remaps);
+        data.extend_from_slice(&[0u8; 1024]);
+        data
     }
 }

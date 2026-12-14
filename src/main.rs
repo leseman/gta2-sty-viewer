@@ -4,6 +4,7 @@
 //! browses tiles, fonts, sprites and palettes, and renders text with the
 //! original bitmap fonts. It never contains or downloads game data.
 
+mod fon;
 mod gta1;
 mod sty;
 
@@ -11,6 +12,7 @@ use eframe::egui::{
     self, Color32, ColorImage, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, TextureHandle,
     TextureOptions, Vec2,
 };
+use fon::FonFile;
 use gta1::Gta1Style;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -229,6 +231,7 @@ struct App {
     file_size: usize,
     sty: Option<StyFile>,
     gta1: Option<Gta1Style>,
+    fon: Option<FonFile>,
     palettes: Option<PaletteData>,
     error: Option<String>,
     notice: Option<String>,
@@ -240,6 +243,7 @@ struct App {
     hide_empty: bool,
     glyph_textures: HashMap<(usize, usize, Option<u8>), TextureHandle>,
     glyph_visibility: HashMap<(usize, usize), bool>,
+    fon_textures: HashMap<usize, TextureHandle>,
     selected_sprite: usize,
     sprite_zoom: f32,
     sprite_category_filter: Option<usize>,
@@ -293,6 +297,7 @@ impl App {
             file_size: 0,
             sty: None,
             gta1: None,
+            fon: None,
             palettes: None,
             error: None,
             notice: None,
@@ -304,6 +309,7 @@ impl App {
             hide_empty: false,
             glyph_textures: HashMap::new(),
             glyph_visibility: HashMap::new(),
+            fon_textures: HashMap::new(),
             selected_sprite: 0,
             sprite_zoom: 3.0,
             sprite_category_filter: None,
@@ -371,6 +377,7 @@ impl App {
                 self.file_size = 0;
                 self.sty = None;
                 self.gta1 = None;
+                self.fon = None;
                 self.palettes = None;
                 self.glyph_textures.clear();
                 self.glyph_visibility.clear();
@@ -400,6 +407,7 @@ impl App {
                     "Palette sections are missing; sprites and tiles cannot be decoded.".to_string()
                 });
                 self.gta1 = None;
+                self.fon = None;
                 self.sty = Some(sty);
                 self.palettes = palettes;
                 self.car_infos = self
@@ -451,6 +459,7 @@ impl App {
                         gta1_style.lid_tile_count(),
                     );
                     self.sty = None;
+                    self.fon = None;
                     self.palettes = None;
                     self.gta1 = Some(gta1_style);
                     self.glyph_textures.clear();
@@ -481,26 +490,75 @@ impl App {
                     self.tab = Tab::Tiles;
                 }
                 Err(_) => {
-                    self.sty = None;
-                    self.gta1 = None;
-                    self.palettes = None;
-                    self.glyph_textures.clear();
-                    self.glyph_visibility.clear();
-                    self.sprite_textures.clear();
-                    self.vehicle_delta_textures.clear();
-                    self.tile_textures.clear();
-                    self.tile_groups.clear();
-                    self.car_infos.clear();
-                    self.object_infos.clear();
-                    self.sprite_category_filter = None;
+                    if !fon::is_fon(&data) {
+                        self.sty = None;
+                        self.gta1 = None;
+                        self.fon = None;
+                        self.palettes = None;
+                        self.glyph_textures.clear();
+                        self.glyph_visibility.clear();
+                        self.sprite_textures.clear();
+                        self.vehicle_delta_textures.clear();
+                        self.tile_textures.clear();
+                        self.tile_groups.clear();
+                        self.car_infos.clear();
+                        self.object_infos.clear();
+                        self.sprite_category_filter = None;
 
-                    self.sprite_palette = SpritePalette::Own;
-                    self.selected_vehicle = 0;
-                    self.vehicle_deltas.clear();
-                    self.font_remap = None;
-                    self.loaded_path = Some(path);
-                    self.notice = None;
-                    self.error = Some(sty_error);
+                        self.sprite_palette = SpritePalette::Own;
+                        self.selected_vehicle = 0;
+                        self.vehicle_deltas.clear();
+                        self.font_remap = None;
+                        self.loaded_path = Some(path);
+                        self.notice = None;
+                        self.error = Some(sty_error);
+                        return;
+                    }
+                    match fon::parse(&data) {
+                        Ok(fon_file) => {
+                            let kind = if fon_file.is_image_set() {
+                                "image set"
+                            } else {
+                                "font"
+                            };
+                            let notice = format!(
+                                "Loaded as GTA1 FON {kind} — {} entries, {} px tall.",
+                                fon_file.entry_count, fon_file.entry_height,
+                            );
+                            self.sty = None;
+                            self.gta1 = None;
+                            self.fon = Some(fon_file);
+                            self.palettes = None;
+                            self.glyph_textures.clear();
+                            self.glyph_visibility.clear();
+                            self.sprite_textures.clear();
+                            self.vehicle_delta_textures.clear();
+                            self.tile_textures.clear();
+                            self.fon_textures.clear();
+                            self.tile_groups.clear();
+                            self.tile_group_filter = None;
+                            self.car_infos.clear();
+                            self.object_infos.clear();
+                            self.sprite_category_filter = None;
+                            self.sprite_palette = SpritePalette::Own;
+                            self.selected_vehicle = 0;
+                            self.vehicle_deltas.clear();
+                            self.font_remap = None;
+                            self.selected_font = 0;
+                            self.selected_glyph = 0;
+                            self.selected_sprite = 0;
+                            self.selected_tile = 0;
+                            self.selected_virtual_palette = 0;
+                            self.selected_physical_palette = 0;
+                            self.selected_palette_item = None;
+                            remember_last_path(&path);
+                            self.loaded_path = Some(path);
+                            self.error = None;
+                            self.notice = Some(notice);
+                            self.tab = Tab::Fonts;
+                        }
+                        Err(_) => unreachable!("is_fon guard passed"),
+                    }
                 }
             },
         }
@@ -509,10 +567,11 @@ impl App {
     fn browse_for_file(&mut self) {
         let mut dialog = rfd::FileDialog::new()
             .set_title("Open a style file")
-            .add_filter("All style files", &["sty", "g24", "gry"])
+            .add_filter("All style files", &["sty", "g24", "gry", "fon"])
             .add_filter("GTA2 STY files", &["sty"])
             .add_filter("GTA1 G24 files (24-bit)", &["g24"])
             .add_filter("GTA1 GRY files (8-bit)", &["gry"])
+            .add_filter("GTA1 FON fonts/images", &["fon"])
             .add_filter("All files", &["*"]);
         if let Some(parent) = self.loaded_path.as_ref().and_then(|path| path.parent()) {
             dialog = dialog.set_directory(parent);
@@ -1002,6 +1061,8 @@ impl App {
 
         let tile = if let Some(gta1) = self.gta1.as_ref() {
             gta1.tile(index)?.clone()
+        } else if let Some(fon) = self.fon.as_ref() {
+            fon.decode_entry(index)?
         } else {
             self.sty
                 .as_ref()?
@@ -1096,19 +1157,34 @@ impl App {
                 }
                 ui.separator();
                 let gta1_loaded = self.gta1.is_some();
-                if !gta1_loaded {
+                let fon_loaded = self.fon.is_some();
+                let fon_images = self.fon.as_ref().is_some_and(|f| f.is_image_set());
+                if !gta1_loaded && !fon_loaded {
                     ui.selectable_value(&mut self.tab, Tab::Fonts, "Fonts");
                     ui.selectable_value(&mut self.tab, Tab::Sprites, "Sprites");
                     ui.selectable_value(&mut self.tab, Tab::Vehicles, "Vehicles");
+                } else if fon_loaded && !fon_images {
+                    ui.selectable_value(&mut self.tab, Tab::Fonts, "Fonts");
                 }
                 ui.selectable_value(&mut self.tab, Tab::Tiles, "Tiles");
-                if !gta1_loaded {
+                if !gta1_loaded && !fon_loaded {
                     ui.selectable_value(&mut self.tab, Tab::Palettes, "Palettes");
+                }
+                if (!gta1_loaded && !fon_loaded) || (fon_loaded && !fon_images) {
                     ui.selectable_value(&mut self.tab, Tab::Text, "Text");
                 }
                 ui.selectable_value(&mut self.tab, Tab::Overview, "Overview");
                 if gta1_loaded && !matches!(self.tab, Tab::Tiles | Tab::Overview) {
                     self.tab = Tab::Tiles;
+                }
+                if fon_loaded && fon_images && !matches!(self.tab, Tab::Tiles | Tab::Overview) {
+                    self.tab = Tab::Tiles;
+                }
+                if fon_loaded
+                    && !fon_images
+                    && !matches!(self.tab, Tab::Fonts | Tab::Text | Tab::Overview)
+                {
+                    self.tab = Tab::Fonts;
                 }
 
                 if let Some(path) = &self.loaded_path {
@@ -1126,6 +1202,15 @@ impl App {
                                 self.gta1
                                     .as_ref()
                                     .map(|style| style.kind.label().to_string())
+                            })
+                            .or_else(|| {
+                                self.fon.as_ref().map(|fon| {
+                                    if fon.is_image_set() {
+                                        "FON images".to_string()
+                                    } else {
+                                        "FON font".to_string()
+                                    }
+                                })
                             })
                             .unwrap_or_else(|| "not parsed".to_string()),
                     ));
@@ -1154,6 +1239,10 @@ impl App {
     }
 
     fn fonts_tab(&mut self, ui: &mut egui::Ui) {
+        // GTA1 FON font path.
+        if self.fon.is_some() {
+            return self.fon_fonts_tab(ui);
+        }
         self.validate_font_remap();
         egui::Panel::left("font-list")
             .resizable(true)
@@ -1166,6 +1255,299 @@ impl App {
             .show(ui, |ui| self.glyph_inspector(ui));
 
         egui::CentralPanel::default().show(ui, |ui| self.glyph_grid(ui));
+    }
+
+    fn ensure_fon_texture(&mut self, ctx: &egui::Context, index: usize) -> Option<TextureHandle> {
+        if let Some(texture) = self.fon_textures.get(&index) {
+            return Some(texture.clone());
+        }
+        let sprite = self.fon.as_ref()?.decode_entry(index)?;
+        if !sprite.has_visible_pixels() {
+            return None;
+        }
+        let image = ColorImage::from_rgba_unmultiplied(
+            [sprite.width as usize, sprite.height as usize],
+            &sprite.pixels,
+        );
+        let texture = ctx.load_texture(format!("fon-{index}"), image, TextureOptions::NEAREST);
+        self.fon_textures.insert(index, texture.clone());
+        Some(texture)
+    }
+
+    fn fon_fonts_tab(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::right("fon-glyph-inspector")
+            .resizable(true)
+            .default_size(320.0)
+            .show(ui, |ui| self.fon_glyph_inspector(ui));
+
+        egui::CentralPanel::default().show(ui, |ui| self.fon_glyph_grid(ui));
+    }
+
+    fn fon_glyph_grid(&mut self, ui: &mut egui::Ui) {
+        let (count, height) = {
+            let Some(fon) = &self.fon else {
+                ui.heading("No file loaded");
+                ui.add_space(8.0);
+                ui.label("Open a .fon file with the field above, or drag one onto this window.");
+                return;
+            };
+            (usize::from(fon.entry_count), usize::from(fon.entry_height))
+        };
+        if self.selected_glyph >= count {
+            self.selected_glyph = count - 1;
+        }
+
+        ui.horizontal(|ui| {
+            ui.heading("FON glyphs");
+            ui.label(format!("{count} entries  •  {height} px tall each"));
+            ui.separator();
+            ui.checkbox(&mut self.hide_empty, "Hide empty slots");
+            export_format_controls(ui, self);
+            ui.separator();
+            if ui.button("Export sheet…").clicked() {
+                self.export_fon_sheet();
+            }
+        });
+        ui.label(
+            "Glyph 0 = '!' (0x21). Click an entry to inspect it. Checkerboard = transparency.",
+        );
+        ui.add_space(4.0);
+
+        let mut entries: Vec<usize> = (0..count).collect();
+        if self.hide_empty {
+            entries.retain(|e| {
+                self.fon
+                    .as_ref()
+                    .and_then(|fon| fon.decode_entry(*e))
+                    .is_some_and(|s| s.has_visible_pixels())
+            });
+        }
+
+        let columns = ((ui.available_width() / (GLYPH_CELL + 14.0)).floor() as usize).max(1);
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            egui::Grid::new("fon-glyph-grid")
+                .num_columns(columns)
+                .spacing([6.0, 6.0])
+                .show(ui, |ui| {
+                    for (position, entry) in entries.iter().enumerate() {
+                        if position > 0 && position % columns == 0 {
+                            ui.end_row();
+                        }
+                        self.fon_glyph_cell(ui, *entry);
+                    }
+                });
+        });
+
+        if entries.is_empty() {
+            ui.label("No non-empty entries.");
+        }
+    }
+
+    fn fon_glyph_cell(&mut self, ui: &mut egui::Ui, index: usize) {
+        let width = self
+            .fon
+            .as_ref()
+            .map(|fon| usize::from(fon.entries[index].width))
+            .unwrap_or(0);
+        ui.vertical(|ui| {
+            let (rect, response) = ui.allocate_exact_size(Vec2::splat(GLYPH_CELL), Sense::click());
+            paint_checkerboard(ui, rect, 7.0);
+
+            if let Some(texture) = self.ensure_fon_texture(ui.ctx(), index) {
+                let scale = fit_scale(
+                    width as f32,
+                    GLYPH_CELL - 8.0,
+                    GLYPH_CELL - 8.0,
+                    GLYPH_CELL - 8.0,
+                );
+                let size = Vec2::new(width as f32 * scale, (GLYPH_CELL - 8.0).max(8.0));
+                let image_rect = Rect::from_center_size(rect.center(), size);
+                egui::Image::from_texture((texture.id(), size))
+                    .texture_options(TextureOptions::NEAREST)
+                    .paint_at(ui, image_rect);
+            } else {
+                ui.painter().text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    "empty",
+                    egui::FontId::proportional(10.0),
+                    Color32::GRAY,
+                );
+            }
+
+            if self.selected_glyph == index {
+                ui.painter().rect_stroke(
+                    rect,
+                    2.0,
+                    Stroke::new(2.0_f32, Color32::LIGHT_BLUE),
+                    StrokeKind::Inside,
+                );
+            }
+            if response.clicked() {
+                self.selected_glyph = index;
+            }
+
+            let label = FonFile::glyph_index(index as u8 + FonFile::BASE_CHAR)
+                .and_then(|_| char::from_u32(u32::from(index as u8 + FonFile::BASE_CHAR)))
+                .map(|c| c.to_string())
+                .unwrap_or_else(|| index.to_string());
+            ui.label(RichText::new(label).small());
+        });
+    }
+
+    fn fon_glyph_inspector(&mut self, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.heading("Glyph inspector");
+            ui.add_space(4.0);
+
+            let (count, entry_height, entry_width, index) = {
+                let Some(fon) = &self.fon else {
+                    ui.label("No FON file loaded.");
+                    return;
+                };
+                let count = usize::from(fon.entry_count);
+                let index = self.selected_glyph.min(count.saturating_sub(1));
+                let (entry_width, entry_height) = fon
+                    .entries
+                    .get(index)
+                    .map(|e| (e.width, fon.entry_height))
+                    .unwrap_or((0, 0));
+                (count, entry_height, entry_width, index)
+            };
+
+            let char_label = char::from_u32(u32::from(index as u8 + FonFile::BASE_CHAR))
+                .map(|c| c.to_string())
+                .unwrap_or_else(|| "?".to_string());
+
+            ui.label(format!("Entry {index}  •  {char_label}"));
+            ui.add_space(4.0);
+            egui::Grid::new("fon-glyph-metadata")
+                .num_columns(2)
+                .spacing([10.0, 4.0])
+                .show(ui, |ui| {
+                    ui.label("Entries");
+                    ui.monospace(count.to_string());
+                    ui.end_row();
+                    ui.label("Entry height");
+                    ui.monospace(entry_height.to_string());
+                    ui.end_row();
+                    ui.label("Width");
+                    ui.monospace(entry_width.to_string());
+                    ui.end_row();
+                    ui.label("Size");
+                    ui.monospace(format!("{entry_width} × {entry_height}"));
+                    ui.end_row();
+                    ui.label("Base char");
+                    ui.monospace("'!' (0x21)".to_string());
+                    ui.end_row();
+                });
+
+            ui.horizontal(|ui| {
+                export_format_selector(ui, self, "fon-glyph-export-format");
+                if ui
+                    .button(format!("Save {}…", self.export_format.label()))
+                    .clicked()
+                {
+                    self.export_fon_entry_image(index);
+                }
+            });
+
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.label("Zoom");
+                ui.add(egui::Slider::new(&mut self.zoom, 1.0..=8.0).integer());
+            });
+            ui.add_space(4.0);
+
+            if let Some(texture) = self.ensure_fon_texture(ui.ctx(), index) {
+                let zoom = self.zoom;
+                let size = Vec2::new(
+                    f32::from(entry_width) * zoom,
+                    f32::from(entry_height) * zoom,
+                );
+                let area = Vec2::new(
+                    ui.available_width().max(size.x + 16.0),
+                    (size.y + 16.0).max(80.0),
+                );
+                let (rect, _) = ui.allocate_exact_size(area, Sense::hover());
+                let image_rect = Rect::from_center_size(rect.center(), size);
+                paint_checkerboard(ui, image_rect.expand(8.0), 8.0);
+                egui::Image::from_texture((texture.id(), size))
+                    .texture_options(TextureOptions::NEAREST)
+                    .paint_at(ui, image_rect);
+                ui.painter().rect_stroke(
+                    image_rect,
+                    0.0,
+                    Stroke::new(1.0_f32, Color32::from_gray(110)),
+                    StrokeKind::Outside,
+                );
+                ui.add_space(4.0);
+                ui.label(format!(
+                    "{entry_width} × {entry_height} pixels, shown at {zoom:.1}×"
+                ));
+            }
+        });
+    }
+
+    fn export_fon_entry_image(&mut self, index: usize) {
+        let Some(sprite) = self.fon.as_ref().and_then(|fon| fon.decode_entry(index)) else {
+            self.error = Some("This entry cannot be decoded.".to_string());
+            self.notice = None;
+            return;
+        };
+        if !sprite.has_visible_pixels() {
+            self.error = Some("This entry has no visible pixels to export.".to_string());
+            self.notice = None;
+            return;
+        }
+        let Some(path) = save_image_dialog(
+            &format!("fon-entry-{index}.{}", self.export_format.extension()),
+            "Save entry image",
+            self.export_format,
+        ) else {
+            return;
+        };
+        let result = write_image(
+            &path,
+            sprite.width as u32,
+            sprite.height as u32,
+            sprite.pixels,
+            self.export_format,
+        );
+        self.report_export(path, result);
+    }
+
+    fn export_fon_sheet(&mut self) {
+        let Some(fon) = &self.fon else {
+            return;
+        };
+        let items: Vec<(u16, u16, Vec<u8>)> = (0..fon.entries.len())
+            .filter_map(|i| {
+                let sprite = fon.decode_entry(i)?;
+                sprite
+                    .has_visible_pixels()
+                    .then_some((sprite.width, sprite.height, sprite.pixels))
+            })
+            .collect();
+        if items.is_empty() {
+            self.error = Some("This file has no visible entries to export.".to_string());
+            self.notice = None;
+            return;
+        }
+        let Some(path) = save_image_dialog(
+            &format!("fon-sheet.{}", self.export_format.extension()),
+            "Export FON sheet",
+            self.export_format,
+        ) else {
+            return;
+        };
+        let result = build_sheet(&items)
+            .ok_or_else(|| "Could not build the sheet.".to_string())
+            .and_then(|(width, height, mut pixels)| {
+                apply_sheet_background(&mut pixels, self.sheet_background, self.export_format);
+                write_image(&path, width, height, pixels, self.export_format)
+            });
+        self.report_export(path, result);
     }
 
     fn font_list(&mut self, ui: &mut egui::Ui) {
@@ -2822,6 +3204,10 @@ impl App {
         if self.gta1.is_some() {
             return self.gta1_tile_grid(ui);
         }
+        // GTA1 FON image-set path (cutscene frames, city icons).
+        if self.fon.as_ref().is_some_and(|f| f.is_image_set()) {
+            return self.fon_image_grid(ui);
+        }
         let Some(sty) = &self.sty else {
             ui.heading("No file loaded");
             ui.add_space(8.0);
@@ -2975,14 +3361,71 @@ impl App {
         });
     }
 
+    /// Image grid for a GTA1 FON image-set file (cutscene frames, city icons).
+    fn fon_image_grid(&mut self, ui: &mut egui::Ui) {
+        let (total, width, height) = {
+            let Some(fon) = &self.fon else {
+                ui.heading("No file loaded");
+                return;
+            };
+            (
+                usize::from(fon.entry_count),
+                fon.entries.first().map(|e| e.width).unwrap_or(0),
+                fon.entry_height,
+            )
+        };
+        if total == 0 {
+            ui.heading("No images");
+            return;
+        }
+        if self.selected_tile >= total {
+            self.selected_tile = total - 1;
+        }
+
+        ui.horizontal(|ui| {
+            ui.heading("FON images");
+            ui.label(format!(
+                "{total} entries  •  {width} × {height} pixels each"
+            ));
+        });
+        ui.label("Click an image to inspect it. Checkerboard = transparency.");
+        ui.add_space(4.0);
+
+        let columns = ((ui.available_width() / (GLYPH_CELL + 14.0)).floor() as usize).max(1);
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            egui::Grid::new("fon-image-grid")
+                .num_columns(columns)
+                .spacing([6.0, 6.0])
+                .show(ui, |ui| {
+                    for (position, index) in (0..total).enumerate() {
+                        if position > 0 && position % columns == 0 {
+                            ui.end_row();
+                        }
+                        self.tile_cell(ui, index);
+                    }
+                });
+        });
+    }
+
     fn tile_cell(&mut self, ui: &mut egui::Ui, index: usize) {
         ui.vertical(|ui| {
             let (rect, response) = ui.allocate_exact_size(Vec2::splat(GLYPH_CELL), Sense::click());
             paint_checkerboard(ui, rect, 7.0);
 
+            let fon_dims = self
+                .fon
+                .as_ref()
+                .filter(|f| f.is_image_set())
+                .and_then(|f| {
+                    f.entries
+                        .get(index)
+                        .map(|e| (f32::from(e.width), f32::from(f.entry_height)))
+                })
+                .unwrap_or((64.0, 64.0));
             if let Some(texture) = self.ensure_tile_texture(ui.ctx(), index) {
-                let size =
-                    Vec2::splat(64.0 * fit_scale(64.0, 64.0, GLYPH_CELL - 8.0, GLYPH_CELL - 8.0));
+                let (tw, th) = fon_dims;
+                let scale = fit_scale(tw, th, GLYPH_CELL - 8.0, GLYPH_CELL - 8.0);
+                let size = Vec2::new(tw * scale, th * scale);
                 let image_rect = Rect::from_center_size(rect.center(), size);
                 egui::Image::from_texture((texture.id(), size))
                     .texture_options(TextureOptions::NEAREST)
@@ -3019,6 +3462,77 @@ impl App {
     fn tile_inspector_inner(&mut self, ui: &mut egui::Ui) {
         ui.heading("Tile inspector");
         ui.add_space(4.0);
+
+        // GTA1 FON image-set path.
+        if self.fon.as_ref().is_some_and(|f| f.is_image_set()) {
+            let (total, entry_width, entry_height, index) = {
+                let fon = self.fon.as_ref().unwrap();
+                let total = usize::from(fon.entry_count);
+                let index = self.selected_tile.min(total.saturating_sub(1));
+                let (w, h) = fon
+                    .entries
+                    .get(index)
+                    .map(|e| (e.width, fon.entry_height))
+                    .unwrap_or((0, 0));
+                (total, w, h, index)
+            };
+            if total > 0 {
+                ui.label(RichText::new(format!("Image {index}")).heading());
+                ui.add_space(4.0);
+                egui::Grid::new("fon-image-metadata")
+                    .num_columns(2)
+                    .spacing([10.0, 4.0])
+                    .show(ui, |ui| {
+                        ui.label("Entries");
+                        ui.monospace(total.to_string());
+                        ui.end_row();
+                        ui.label("Size");
+                        ui.monospace(format!("{entry_width} × {entry_height}"));
+                        ui.end_row();
+                    });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.label("Zoom");
+                    ui.add(egui::Slider::new(&mut self.tile_zoom, 1.0..=8.0).integer());
+                });
+                if let Some(texture) = self.ensure_tile_texture(ui.ctx(), index) {
+                    let zoom = self.tile_zoom;
+                    let size = Vec2::new(
+                        f32::from(entry_width) * zoom,
+                        f32::from(entry_height) * zoom,
+                    );
+                    let area = Vec2::new(
+                        ui.available_width().max(size.x + 16.0),
+                        (size.y + 16.0).max(80.0),
+                    );
+                    let (rect, _) = ui.allocate_exact_size(area, Sense::hover());
+                    let image_rect = Rect::from_center_size(rect.center(), size);
+                    paint_checkerboard(ui, image_rect.expand(8.0), 8.0);
+                    egui::Image::from_texture((texture.id(), size))
+                        .texture_options(TextureOptions::NEAREST)
+                        .paint_at(ui, image_rect);
+                    ui.painter().rect_stroke(
+                        image_rect,
+                        0.0,
+                        Stroke::new(1.0_f32, Color32::from_gray(110)),
+                        StrokeKind::Outside,
+                    );
+                    ui.add_space(4.0);
+                    ui.label(format!(
+                        "{entry_width} × {entry_height} pixels, shown at {zoom:.1}×"
+                    ));
+                }
+                ui.separator();
+                export_format_selector(ui, self, "fon-image-export-format");
+                if ui
+                    .button(format!("Save {}…", self.export_format.label()))
+                    .clicked()
+                {
+                    self.export_fon_entry_image(index);
+                }
+                return;
+            }
+        }
 
         // GTA1 G24/GRY path.
         if self.gta1.is_some() {
@@ -3606,6 +4120,10 @@ impl App {
     }
 
     fn text_tab(&mut self, ui: &mut egui::Ui) {
+        // GTA1 FON font path: simpler preview using the FON glyph set.
+        if self.fon.is_some() {
+            return self.fon_text_tab(ui);
+        }
         self.validate_font_remap();
         let fonts = match &self.sty {
             Some(sty) => sty.fonts(),
@@ -3816,6 +4334,231 @@ impl App {
         });
     }
 
+    /// Text preview using a GTA1 FON glyph set. Glyph 0 = '!' (0x21);
+    /// space advances by glyph 0's width; line height = entry height.
+    fn fon_text_tab(&mut self, ui: &mut egui::Ui) {
+        let (count, height, space_width) = {
+            let Some(fon) = &self.fon else {
+                ui.heading("No file loaded");
+                return;
+            };
+            (
+                usize::from(fon.entry_count),
+                f32::from(fon.entry_height),
+                fon.entries
+                    .first()
+                    .map(|e| f32::from(e.width))
+                    .unwrap_or(8.0),
+            )
+        };
+
+        ui.heading("Text preview");
+        ui.label(format!(
+            "Render text with the FON font ({count} glyphs, {height:.0} px tall). Glyph 0 = '!'."
+        ));
+        ui.add_space(4.0);
+
+        ui.horizontal(|ui| {
+            ui.label("Alignment");
+            egui::ComboBox::from_id_salt("fon-text-alignment")
+                .selected_text(self.text_alignment.label())
+                .width(85.0)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.text_alignment, TextAlignment::Left, "Left");
+                    ui.selectable_value(&mut self.text_alignment, TextAlignment::Centre, "Centre");
+                    ui.selectable_value(&mut self.text_alignment, TextAlignment::Right, "Right");
+                });
+            ui.separator();
+            ui.checkbox(&mut self.text_uppercase, "Upper case");
+            ui.checkbox(&mut self.text_checkerboard, "Checkerboard");
+            ui.separator();
+            ui.add(
+                egui::Slider::new(&mut self.text_scale, 1.0..=6.0)
+                    .text("Scale")
+                    .fixed_decimals(1),
+            );
+        });
+
+        ui.add(
+            egui::TextEdit::multiline(&mut self.preview_text)
+                .desired_rows(3)
+                .desired_width(f32::INFINITY)
+                .hint_text("Type text to preview"),
+        );
+        ui.add_space(6.0);
+
+        // Lay out lines.
+        let scale = self.text_scale;
+        let line_height = height * scale;
+        let space_advance = space_width * scale;
+        let mut lines: Vec<Vec<(usize, f32)>> = Vec::new(); // (glyph_index, width)
+        let mut line_widths = Vec::new();
+        for raw_line in self.preview_text.split('\n') {
+            let mut pieces = Vec::new();
+            let mut width = 0.0f32;
+            for raw in raw_line.chars() {
+                let ch = if self.text_uppercase {
+                    raw.to_ascii_uppercase()
+                } else {
+                    raw
+                };
+                if ch == ' ' {
+                    width += space_advance;
+                    pieces.push((usize::MAX, space_advance)); // space marker
+                    continue;
+                }
+                if ch == '\t' {
+                    width += space_advance * 4.0;
+                    continue;
+                }
+                let byte = ch as u32;
+                if byte > 0xFF {
+                    continue;
+                }
+                let Some(index) = FonFile::glyph_index(byte as u8) else {
+                    continue;
+                };
+                if index >= count {
+                    continue;
+                }
+                let w = self
+                    .fon
+                    .as_ref()
+                    .map(|fon| f32::from(fon.entries[index].width) * scale)
+                    .unwrap_or(space_advance);
+                width += w;
+                pieces.push((index, w));
+            }
+            line_widths.push(width);
+            lines.push(pieces);
+        }
+
+        let content_width = line_widths.iter().copied().fold(0.0f32, f32::max);
+        let content_height = lines.len() as f32 * line_height;
+        let padding = 16.0;
+        let canvas_width = (content_width + padding * 2.0).max(ui.available_width());
+        let canvas_height = (content_height + padding * 2.0).max(120.0);
+
+        ui.horizontal(|ui| {
+            export_format_controls(ui, self);
+            if ui
+                .button(format!("Export preview {}…", self.export_format.label()))
+                .clicked()
+            {
+                self.export_fon_text_preview(&lines, line_height, padding);
+            }
+        });
+
+        egui::ScrollArea::both().show(ui, |ui| {
+            let (rect, _) =
+                ui.allocate_exact_size(Vec2::new(canvas_width, canvas_height), Sense::hover());
+            if self.text_checkerboard {
+                paint_checkerboard(ui, rect, 8.0);
+            } else {
+                ui.painter()
+                    .rect_filled(rect, 0.0, Color32::from_rgb(24, 24, 24));
+            }
+
+            let mut y = rect.top() + padding;
+            for (line_index, line) in lines.iter().enumerate() {
+                let line_width = line_widths[line_index];
+                let mut x = match self.text_alignment {
+                    TextAlignment::Left => rect.left() + padding,
+                    TextAlignment::Centre => rect.center().x - line_width / 2.0,
+                    TextAlignment::Right => rect.right() - padding - line_width,
+                };
+                for (glyph, w) in line {
+                    if *glyph != usize::MAX {
+                        if let Some(texture) = self.ensure_fon_texture(ui.ctx(), *glyph) {
+                            let size = Vec2::new(*w, line_height);
+                            let image_rect = Rect::from_min_size(egui::pos2(x, y), size);
+                            egui::Image::from_texture((texture.id(), size))
+                                .texture_options(TextureOptions::NEAREST)
+                                .paint_at(ui, image_rect);
+                        }
+                    }
+                    x += *w;
+                }
+                y += line_height;
+            }
+        });
+    }
+
+    fn export_fon_text_preview(
+        &mut self,
+        lines: &[Vec<(usize, f32)>],
+        line_height: f32,
+        padding: f32,
+    ) {
+        let Some(fon) = &self.fon else {
+            return;
+        };
+        let scale = self.text_scale;
+        let content_width = lines
+            .iter()
+            .map(|line| line.iter().map(|(_, w)| *w).sum::<f32>())
+            .fold(0.0f32, f32::max);
+        let width = (content_width + padding * 2.0).ceil().max(1.0) as u32;
+        let height = ((lines.len() as f32 * line_height) + padding * 2.0)
+            .ceil()
+            .max(1.0) as u32;
+        let mut pixels = vec![0u8; width as usize * height as usize * 4];
+
+        for (line_index, line) in lines.iter().enumerate() {
+            let line_width: f32 = line.iter().map(|(_, w)| *w).sum();
+            let mut x = match self.text_alignment {
+                TextAlignment::Left => padding,
+                TextAlignment::Centre => (width as f32 - line_width) / 2.0,
+                TextAlignment::Right => width as f32 - padding - line_width,
+            };
+            let y = padding + line_index as f32 * line_height;
+            for (glyph, w) in line {
+                if *glyph == usize::MAX {
+                    x += *w;
+                    continue;
+                }
+                let Some(sprite) = fon.decode_entry(*glyph) else {
+                    x += *w;
+                    continue;
+                };
+                let gw = (sprite.width as f32 * scale).ceil().max(1.0) as usize;
+                let gh = (sprite.height as f32 * scale).ceil().max(1.0) as usize;
+                let x0 = x as usize;
+                let y0 = y as usize;
+                for py in 0..gh {
+                    for px in 0..gw {
+                        let sx = px * sprite.width as usize / gw;
+                        let sy = py * sprite.height as usize / gh;
+                        let src = (sy * sprite.width as usize + sx) * 4;
+                        let dst_x = x0 + px;
+                        let dst_y = y0 + py;
+                        if dst_x < width as usize && dst_y < height as usize {
+                            let dst = (dst_y * width as usize + dst_x) * 4;
+                            if sprite.pixels[src + 3] != 0 {
+                                pixels[dst] = sprite.pixels[src];
+                                pixels[dst + 1] = sprite.pixels[src + 1];
+                                pixels[dst + 2] = sprite.pixels[src + 2];
+                                pixels[dst + 3] = 255;
+                            }
+                        }
+                    }
+                }
+                x += *w;
+            }
+        }
+
+        apply_sheet_background(&mut pixels, self.sheet_background, self.export_format);
+        let Some(path) = save_image_dialog(
+            &format!("fon-text-preview.{}", self.export_format.extension()),
+            "Save text preview",
+            self.export_format,
+        ) else {
+            return;
+        };
+        let result = write_image(&path, width, height, pixels, self.export_format);
+        self.report_export(path, result);
+    }
+
     fn layout_text(&self, ui: &egui::Ui, font: usize, options: TextLayoutOptions) -> Vec<TextLine> {
         let TextLayoutOptions {
             scale,
@@ -3906,6 +4649,52 @@ impl App {
     }
 
     fn overview(&mut self, ui: &mut egui::Ui) {
+        // GTA1 FON overview.
+        if let Some(fon) = &self.fon {
+            let image_set = fon.is_image_set();
+            let widths: Vec<u8> = fon.entries.iter().map(|e| e.width).collect();
+            ui.heading("File overview");
+            ui.add_space(4.0);
+            egui::Grid::new("fon-overview")
+                .num_columns(2)
+                .spacing([14.0, 5.0])
+                .show(ui, |ui| {
+                    ui.label("Path");
+                    ui.monospace(
+                        self.loaded_path
+                            .as_ref()
+                            .map(|path| path.display().to_string())
+                            .unwrap_or_default(),
+                    );
+                    ui.end_row();
+                    ui.label("Format");
+                    ui.monospace(if image_set { "FON images" } else { "FON font" }.to_string());
+                    ui.end_row();
+                    ui.label("File size");
+                    ui.monospace(format_bytes(self.file_size));
+                    ui.end_row();
+                    ui.label("Entries");
+                    ui.monospace(fon.entry_count.to_string());
+                    ui.end_row();
+                    ui.label("Entry height");
+                    ui.monospace(fon.entry_height.to_string());
+                    ui.end_row();
+                    ui.label("Width range");
+                    ui.monospace(format!(
+                        "{}–{}",
+                        widths.iter().min().copied().unwrap_or(0),
+                        widths.iter().max().copied().unwrap_or(0)
+                    ));
+                    ui.end_row();
+                    ui.label("Palette");
+                    ui.monospace("256 × RGB (8-bit)".to_string());
+                    ui.end_row();
+                    ui.label("Base char");
+                    ui.monospace("'!' (0x21)".to_string());
+                    ui.end_row();
+                });
+            return;
+        }
         // GTA1 G24/GRY overview.
         if let Some(gta1) = &self.gta1 {
             ui.heading("File overview");
@@ -4449,8 +5238,19 @@ impl App {
 
         match self.tab {
             Tab::Fonts => {
-                let count = self.sty.as_ref().map(|sty| sty.fonts().len()).unwrap_or(0);
-                if count > 0 {
+                let count = self
+                    .fon
+                    .as_ref()
+                    .map(|fon| usize::from(fon.entry_count))
+                    .or_else(|| self.sty.as_ref().map(|sty| sty.fonts().len()))
+                    .unwrap_or(0);
+                if self.fon.is_some() {
+                    if count > 0 {
+                        self.selected_glyph = (self.selected_glyph as isize + step)
+                            .rem_euclid(count as isize)
+                            as usize;
+                    }
+                } else if count > 0 {
                     self.selected_font =
                         (self.selected_font as isize + step).rem_euclid(count as isize) as usize;
                     self.selected_glyph = 0;
@@ -4492,6 +5292,12 @@ impl App {
                     .gta1
                     .as_ref()
                     .map(|gta1| gta1.tile_count())
+                    .or_else(|| {
+                        self.fon
+                            .as_ref()
+                            .filter(|f| f.is_image_set())
+                            .map(|fon| usize::from(fon.entry_count))
+                    })
                     .or_else(|| self.sty.as_ref().map(|sty| sty.tile_count()))
                     .unwrap_or(0);
                 if count > 0 {
@@ -6124,6 +6930,83 @@ mod ui_tests {
         }
         data.extend_from_slice(&remaps);
         data.extend_from_slice(&[0u8; 1024]);
+        data
+    }
+
+    #[test]
+    fn fon_font_tabs_render_without_panicking() {
+        let data = synthetic_fon();
+        let fon = fon::parse(&data).unwrap();
+        assert!(!fon.is_image_set());
+
+        let mut app = App::new_inner(None, false);
+        app.file_size = data.len();
+        app.fon = Some(fon);
+        app.preview_text = "HELLO\n123!?".to_string();
+
+        let ctx = egui::Context::default();
+        for tab in [Tab::Fonts, Tab::Text, Tab::Overview] {
+            app.tab = tab;
+            run_frame(&ctx, |ui| match tab {
+                Tab::Fonts => app.fonts_tab(ui),
+                Tab::Text => {
+                    egui::CentralPanel::default().show(ui, |ui| app.text_tab(ui));
+                }
+                Tab::Overview => {
+                    egui::CentralPanel::default().show(ui, |ui| app.overview(ui));
+                }
+                _ => {}
+            });
+        }
+    }
+
+    #[test]
+    fn fon_image_set_tabs_render_without_panicking() {
+        // Two 64×64 entries → image set.
+        let mut data = vec![2u8, 64u8];
+        for _ in 0..2 {
+            data.push(64u8);
+            data.extend(std::iter::repeat_n(1u8, 64 * 64));
+        }
+        data.extend_from_slice(&vec![200u8; 768]);
+        let fon = fon::parse(&data).unwrap();
+        assert!(fon.is_image_set());
+
+        let mut app = App::new_inner(None, false);
+        app.file_size = data.len();
+        app.fon = Some(fon);
+        app.tab = Tab::Tiles;
+
+        let ctx = egui::Context::default();
+        for tab in [Tab::Tiles, Tab::Overview] {
+            app.tab = tab;
+            run_frame(&ctx, |ui| match tab {
+                Tab::Tiles => app.tiles_tab(ui),
+                Tab::Overview => {
+                    egui::CentralPanel::default().show(ui, |ui| app.overview(ui));
+                }
+                _ => {}
+            });
+        }
+    }
+
+    /// Build a small synthetic FON font: 4 entries of height 4.
+    fn synthetic_fon() -> Vec<u8> {
+        let height = 4u8;
+        let widths = [2u8, 3, 3, 2];
+        let mut data = vec![widths.len() as u8, height];
+        for (i, w) in widths.iter().enumerate() {
+            data.push(*w);
+            data.extend(std::iter::repeat_n(
+                (i + 1) as u8,
+                usize::from(*w) * usize::from(height),
+            ));
+        }
+        let mut palette = [0u8; 768];
+        for i in 1..=4usize {
+            palette[i * 3] = 255;
+        }
+        data.extend_from_slice(&palette);
         data
     }
 }

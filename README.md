@@ -7,12 +7,15 @@ also opens the PlayStation city styles (`BIL.STY`, `STE.STY` and `WIL.STY`
 from the PS1 discs), whose table layout, 4-bit pixels, mirrored car sprites
 and image-based car deltas differ from the PC files. GTA1 `.g24` and `.gry`
 style files (`style001-003.g24` / `.gry`) are supported too, showing the
-decoded 64×64 side and lid tiles.
+decoded 64×64 side and lid tiles. GTA1 `.fon` font files (`street1.fon`,
+`pager1.fon`, `big1.fon`, ...) are supported as well — glyph grid, live text
+preview and export — and the `cut*` / `f_city*` `.fon` image sets show as an
+image grid.
 
 > **No game data is included in this repository.** You must own a copy of GTA2
 > (or GTA1) and point the viewer at your own style file. The `.gitignore`
-> deliberately excludes `.sty`, `.g24`, `.gry`, `.gmp`, `.scr`, `.gxt`, audio,
-> movie and other game assets.
+> deliberately excludes `.sty`, `.g24`, `.gry`, `.fon`, `.gmp`, `.scr`, `.gxt`,
+> audio, movie and other game assets.
 
 ## Features
 
@@ -33,6 +36,10 @@ decoded 64×64 side and lid tiles.
 - open GTA1 `.g24` (24-bit) and `.gry` (8-bit) style files and browse their
   decoded 64×64 side and lid tiles (slots 0–255 side, 256+ lid), with a
   zoomed inspector and PNG/BMP export;
+- open GTA1 `.fon` font files and browse the glyph grid (glyph 0 = `'!'`),
+  inspect and export individual glyphs or a whole sheet, and render a live
+  text preview with the original bitmap font; the `cut*` / `f_city*` `.fon`
+  image sets are shown as an image grid in the Tiles tab;
 - open the PlayStation city styles (`BIL.STY`, `STE.STY`, `WIL.STY`) as well:
   their tables, 4-bit pixels, 8-bit mirrored car sprites, 32×32 tiles with
   their own palettes, per-sprite palettes and image-based car deltas are

@@ -230,11 +230,27 @@ for this file.
       via `STY_VIEWER_GTA1_DATA`, UI smoke test for the GTA1 Tiles/Overview
       tabs.
 
+### Phase 14 — GTA1 FON fonts and image sets (done)
+
+- [x] `src/fon.rs`: FON parser (u8 count, u8 height, per-entry u8 width +
+      pixels, 768-byte 8-bit RGB palette), validated byte-exact against all
+      67 retail `.fon` files via `STY_VIEWER_GTA1_DATA`.
+- [x] Detection in `load_path` after STY and G24/GRY; `.fon` in the Open
+      dialog filters.
+- [x] Text fonts (`street1`, `pager1`, `big1`, ...): Fonts tab shows the
+      glyph grid (glyph 0 = '!') with inspector, zoom, sheet/entry PNG/BMP
+      export; Text tab renders a live preview with the FON font and exports
+      it; Overview shows the FON inventory.
+- [x] Image sets (`cut*`, `f_city*`, `c_alley0`, ...): detected as
+      few-large-fixed-size entries and shown in the Tiles tab as an image
+      grid with inspector and export.
+- [x] UI smoke tests for FON font and image-set tabs.
+
 ## Data policy and `.gitignore`
 
 The following are ignored: `/data/`, `*.sty`, `*.gmp`, `*.g24`, `*.gry`,
-`*.scr`, `*.gxt`, `*.sdt`, `*.raw`, `*.wav`, `*.bik`, plus `/target/` and
-editor state.
+`*.fon`, `*.scr`, `*.gxt`, `*.sdt`, `*.raw`, `*.wav`, `*.bik`, plus
+`/target/` and editor state.
 
 Never commit a file from a GTA2 installation. The viewer reads the user's own
 file from an arbitrary path.

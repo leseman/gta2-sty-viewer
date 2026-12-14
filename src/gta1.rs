@@ -25,6 +25,8 @@ const TILES_PER_ROW: usize = 4;
 const ROW_STRIDE: usize = TILES_PER_ROW * 64; // 256 bytes per scanline
 const BLOCK_ROW_BYTES: usize = 64 * ROW_STRIDE; // 16384
 const CLUT_PAGE_SIZE: usize = 65536;
+/// Bytes per 256-entry 32-bit CLUT (256 × 4 bytes BGRA).
+const PALETTE_BYTES: usize = 256 * 4;
 
 /// Parsed `.G24` header (16 little-endian u32 fields).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,6 +94,27 @@ pub struct G24Style {
     pub clut_data: Vec<u8>,
     /// Palette indices: 4 CLUT entries per file tile (one per remap).
     pub palette_indices: Vec<u16>,
+    /// Raw `car_info` section (variable-length car records).
+    pub car_data: Vec<u8>,
+    /// Raw `sprite_info` section (variable-length sprite records).
+    pub sprite_info_data: Vec<u8>,
+    /// Raw `sprite_graphics` section (256×256 8-bit pages).
+    pub sprite_graphics: Vec<u8>,
+    /// `sprite_numbers`: per-category sprite counts (21 × u16).
+    pub sprite_numbers: Vec<u16>,
+}
+
+impl G24Style {
+    /// Number of tile CLUTs (`tile_clut_size` / 1024 bytes per 256×4 palette).
+    pub fn tile_clut_count(&self) -> usize {
+        (self.header.tile_clut_size as usize) / PALETTE_BYTES
+    }
+
+    /// Resolve a sprite's CLUT field to a physical palette number.
+    pub fn sprite_palette(&self, clut: u16) -> u16 {
+        let index = self.tile_clut_count() + clut as usize;
+        self.palette_indices.get(index).copied().unwrap_or(0)
+    }
 }
 
 /// Whether `data` looks like a GTA1 `.G24` style file.
@@ -162,12 +185,34 @@ pub fn parse(data: &[u8]) -> Result<G24Style, String> {
         palette_indices.push(u16::from_le_bytes([chunk[0], chunk[1]]));
     }
 
+    let slice = |start: usize, end: usize, name: &str| -> Result<Vec<u8>, String> {
+        data.get(start..end)
+            .map(|bytes| bytes.to_vec())
+            .ok_or_else(|| format!("GTA1 G24 {name} section is out of bounds"))
+    };
+    let car_data = slice(offsets.car_info, offsets.sprite_info, "car_info")?;
+    let sprite_info_data = slice(offsets.sprite_info, offsets.sprite_graphics, "sprite_info")?;
+    let sprite_graphics = slice(
+        offsets.sprite_graphics,
+        offsets.sprite_numbers,
+        "sprite_graphics",
+    )?;
+    let sprite_numbers_bytes = slice(offsets.sprite_numbers, sprite_numbers_end, "sprite_numbers")?;
+    let mut sprite_numbers = Vec::with_capacity(sprite_numbers_bytes.len() / 2);
+    for chunk in sprite_numbers_bytes.as_chunks::<2>().0 {
+        sprite_numbers.push(u16::from_le_bytes([chunk[0], chunk[1]]));
+    }
+
     Ok(G24Style {
         header,
         offsets,
         tile_data,
         clut_data,
         palette_indices,
+        car_data,
+        sprite_info_data,
+        sprite_graphics,
+        sprite_numbers,
     })
 }
 
@@ -418,6 +463,14 @@ pub struct GryStyle {
     pub remap_tables: Vec<u8>,
     /// Remap index: 256 tiles × 4 remap table numbers.
     pub remap_index: Vec<u8>,
+    /// Raw `car_info` section (variable-length car records).
+    pub car_data: Vec<u8>,
+    /// Raw `sprite_info` section (variable-length sprite records).
+    pub sprite_info_data: Vec<u8>,
+    /// Raw `sprite_graphics` section (256×256 8-bit pages).
+    pub sprite_graphics: Vec<u8>,
+    /// `sprite_numbers`: per-category sprite counts (21 × u16).
+    pub sprite_numbers: Vec<u16>,
 }
 
 /// `.GRY` header size: 13 u32 fields = 52 bytes (CDS §3.6, unlike G24's 64).
@@ -492,12 +545,34 @@ pub fn parse_gry(data: &[u8]) -> Result<GryStyle, String> {
         .ok_or_else(|| "GTA1 GRY remap_index section is out of bounds".to_string())?
         .to_vec();
 
+    let slice = |start: usize, end: usize, name: &str| -> Result<Vec<u8>, String> {
+        data.get(start..end)
+            .map(|bytes| bytes.to_vec())
+            .ok_or_else(|| format!("GTA1 GRY {name} section is out of bounds"))
+    };
+    let car_data = slice(car_start, sprite_info_start, "car_info")?;
+    let sprite_info_data = slice(sprite_info_start, sprite_graphics_start, "sprite_info")?;
+    let sprite_graphics = slice(
+        sprite_graphics_start,
+        sprite_numbers_start,
+        "sprite_graphics",
+    )?;
+    let sprite_numbers_bytes = slice(sprite_numbers_start, file_end, "sprite_numbers")?;
+    let mut sprite_numbers = Vec::with_capacity(sprite_numbers_bytes.len() / 2);
+    for chunk in sprite_numbers_bytes.as_chunks::<2>().0 {
+        sprite_numbers.push(u16::from_le_bytes([chunk[0], chunk[1]]));
+    }
+
     Ok(GryStyle {
         header,
         tile_data,
         palette,
         remap_tables,
         remap_index,
+        car_data,
+        sprite_info_data,
+        sprite_graphics,
+        sprite_numbers,
     })
 }
 
@@ -635,6 +710,313 @@ fn parse_gry_header(data: &[u8]) -> Result<GryHeader, String> {
     })
 }
 
+// ─── Cars and sprites (shared G24/GRY layout) ──────────────────────────────
+
+/// Number of `eSpriteType` categories in the trailing `sprite_numbers` table.
+pub const GTA1_SPRITE_TYPE_COUNT: usize = 21;
+
+/// Names of the 21 sprite categories, in `sprite_numbers` order.
+pub const GTA1_SPRITE_TYPE_NAMES: [&str; GTA1_SPRITE_TYPE_COUNT] = [
+    "Arrow",
+    "Digit",
+    "Boat",
+    "Box",
+    "Bus",
+    "Car",
+    "Object",
+    "Ped",
+    "Speedo",
+    "Tank",
+    "Traffic light",
+    "Train",
+    "Train door",
+    "Bike",
+    "Tram",
+    "Wrecked car",
+    "Wrecked bus",
+    "Explosion",
+    "Tum car",
+    "Tum truck",
+    "Ferry",
+];
+
+/// `vtype` values from the car-info record → sprite category index.
+/// 0 bus→Bus, 1/2 juggernaut→Car, 3 motorcycle→Bike, 4 car→Car, 8 train→Train,
+/// 9 tram→Tram, 13 boat→Boat, 14 tank→Tank.
+pub fn gta1_vtype_sprite_type(vtype: u8) -> Option<usize> {
+    match vtype {
+        0 => Some(4),     // Bus
+        1 | 2 => Some(5), // Car (juggernaut halves)
+        3 => Some(13),    // Bike
+        4 => Some(5),     // Car
+        8 => Some(11),    // Train
+        9 => Some(14),    // Tram
+        13 => Some(2),    // Boat
+        14 => Some(9),    // Tank
+        _ => None,
+    }
+}
+
+/// Human-readable name for a car `vtype`.
+pub fn gta1_vtype_name(vtype: u8) -> &'static str {
+    match vtype {
+        0 => "bus",
+        1 => "juggernaut (front)",
+        2 => "juggernaut (back)",
+        3 => "motorcycle",
+        4 => "standard car",
+        8 => "train",
+        9 => "tram",
+        13 => "boat",
+        14 => "tank",
+        _ => "unknown",
+    }
+}
+
+/// GTA1 vehicle model names by `model` id (from the engine's model enum).
+pub fn gta1_model_name(model: u8) -> Option<&'static str> {
+    Some(match model {
+        0 => "Beast GTS",
+        1 => "Bug",
+        2 => "Counthash",
+        3 => "Bike",
+        4 => "Police",
+        5 => "Ambulance",
+        6 => "Repair van",
+        7 => "Juggernaut",
+        9 => "Coach",
+        11 => "Train",
+        12 => "Tram",
+        13 => "Boat",
+        14 => "Penetrator",
+        17 => "Itali",
+        18 => "Mundano",
+        19 => "4x4",
+        21 => "Stallion",
+        22 => "Taxi",
+        25 => "Impaler",
+        26 => "Jugular",
+        27 => "Pickup",
+        28 => "Porka Turbo",
+        29 => "Cossie",
+        31 => "Bulldog",
+        34 => "Challenger",
+        35 => "Limousine",
+        37 => "Tank",
+        41 => "Superbike",
+        42 => "Fire truck",
+        43 => "Bus",
+        44 => "Tanker",
+        45 => "TV van",
+        46 => "Transit van",
+        47 => "Model car",
+        50 => "Roadster",
+        51 => "Love wagon",
+        53 => "Beast GTS 2",
+        54 => "Mundano 2",
+        55 => "Mamba",
+        58 => "Portsmouth",
+        61 => "Speeder",
+        62 => "Porka",
+        63 => "Flamer",
+        64 => "Vulture",
+        65 => "Pickup 2",
+        66 => "Itali GTO",
+        70 => "Regal",
+        71 => "Monster bug",
+        72 => "Thunderhead",
+        73 => "Panther",
+        74 => "Penetrator 2",
+        75 => "Le Bonham",
+        76 => "Stinger",
+        77 => "F19",
+        78 => "Brigham",
+        79 => "Stinger Z29",
+        80 => "Classic",
+        81 => "29 Special",
+        82 => "Itali GTB",
+        83 => "Hotrod",
+        86 => "Limousine 2",
+        87 => "Impaler 2",
+        88 => "Helicopter",
+        _ => return None,
+    })
+}
+
+/// One `sprite_info` record (12 bytes + 6 per delta).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Gta1SpriteInfo {
+    pub width: u8,
+    pub height: u8,
+    pub size: u16,
+    pub clut: u16,
+    pub page_x: u8,
+    pub page_y: u8,
+    pub page: i16,
+    pub delta_count: u8,
+}
+
+/// Fixed part of a `car_info` record is 174 bytes; each door adds 8.
+pub const CAR_INFO_FIXED: usize = 174;
+
+/// One door record: relative stand position, object type, delta number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Gta1CarDoor {
+    pub rpy: i16,
+    pub rpx: i16,
+    pub object: i16,
+    pub delta: i16,
+}
+
+/// One parsed `car_info_struct` (CDS §3.1.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Gta1CarInfo {
+    pub width: i16,
+    pub height: i16,
+    pub depth: i16,
+    pub spr_num: i16,
+    pub weight: i16,
+    pub max_speed: i16,
+    pub min_speed: i16,
+    pub acceleration: i16,
+    pub braking: i16,
+    pub grip: i16,
+    pub handling: i16,
+    pub vtype: u8,
+    pub model: u8,
+    pub turning: u8,
+    pub damagable: u8,
+    pub value: [u16; 4],
+    pub cx: i8,
+    pub cy: i8,
+    pub doors: Vec<Gta1CarDoor>,
+}
+
+impl Gta1CarInfo {
+    /// Absolute sprite index of this car's first frame, given the
+    /// cumulative category bases from `sprite_numbers`.
+    pub fn sprite_index(&self, bases: &[usize]) -> Option<usize> {
+        let sprite_type = gta1_vtype_sprite_type(self.vtype)?;
+        let base = *bases.get(sprite_type)?;
+        let index = base as i32 + self.spr_num as i32;
+        usize::try_from(index).ok()
+    }
+
+    /// Display label: model name (or id) plus vtype.
+    pub fn label(&self) -> String {
+        let model = match gta1_model_name(self.model) {
+            Some(name) => format!("{name} ({})", self.model),
+            None => format!("Model {}", self.model),
+        };
+        format!("{} [{}]", model, gta1_vtype_name(self.vtype))
+    }
+}
+
+/// Parse the variable-length `sprite_info` records (12 + 6×delta_count bytes).
+pub fn parse_sprite_infos(data: &[u8]) -> Result<Vec<Gta1SpriteInfo>, String> {
+    let mut sprites = Vec::new();
+    let mut offset = 0usize;
+    while offset < data.len() {
+        let record = data
+            .get(offset..offset + 12)
+            .ok_or_else(|| format!("GTA1 sprite_info truncated at byte {offset}"))?;
+        let info = Gta1SpriteInfo {
+            width: record[0],
+            height: record[1],
+            size: u16::from_le_bytes([record[4], record[5]]),
+            clut: u16::from_le_bytes([record[6], record[7]]),
+            page_x: record[8],
+            page_y: record[9],
+            page: i16::from_le_bytes([record[10], record[11]]),
+            delta_count: record[2],
+        };
+        offset += 12 + 6 * info.delta_count as usize;
+        sprites.push(info);
+    }
+    if offset != data.len() {
+        return Err(format!(
+            "GTA1 sprite_info records end at byte {offset}, but the section is {} bytes",
+            data.len()
+        ));
+    }
+    Ok(sprites)
+}
+
+/// Parse the variable-length `car_info` records (174 + 8×doors bytes).
+pub fn parse_car_infos(data: &[u8]) -> Result<Vec<Gta1CarInfo>, String> {
+    let read_i16 = |offset: usize| -> Result<i16, String> {
+        let bytes = data
+            .get(offset..offset + 2)
+            .ok_or_else(|| format!("GTA1 car_info truncated at byte {offset}"))?;
+        Ok(i16::from_le_bytes([bytes[0], bytes[1]]))
+    };
+    let read_u8 = |offset: usize| -> Result<u8, String> {
+        data.get(offset)
+            .copied()
+            .ok_or_else(|| format!("GTA1 car_info truncated at byte {offset}"))
+    };
+    let read_u16 = |offset: usize| -> Result<u16, String> {
+        Ok(u16::from_le_bytes([read_u8(offset)?, read_u8(offset + 1)?]))
+    };
+    let mut cars = Vec::new();
+    let mut offset = 0usize;
+    while offset < data.len() {
+        let base = offset;
+        let doors_offset = base + 172;
+        let door_count = usize::try_from(read_i16(doors_offset)?)
+            .map_err(|_| "GTA1 car_info door count is negative".to_string())?;
+        if door_count > 8 {
+            return Err(format!(
+                "GTA1 car_info at byte {base} claims {door_count} doors"
+            ));
+        }
+        let mut doors = Vec::with_capacity(door_count);
+        for door in 0..door_count {
+            let door_offset = doors_offset + 2 + door * 8;
+            doors.push(Gta1CarDoor {
+                rpy: read_i16(door_offset)?,
+                rpx: read_i16(door_offset + 2)?,
+                object: read_i16(door_offset + 4)?,
+                delta: read_i16(door_offset + 6)?,
+            });
+        }
+        cars.push(Gta1CarInfo {
+            width: read_i16(base)?,
+            height: read_i16(base + 2)?,
+            depth: read_i16(base + 4)?,
+            spr_num: read_i16(base + 6)?,
+            weight: read_i16(base + 8)?,
+            max_speed: read_i16(base + 10)?,
+            min_speed: read_i16(base + 12)?,
+            acceleration: read_i16(base + 14)?,
+            braking: read_i16(base + 16)?,
+            grip: read_i16(base + 18)?,
+            handling: read_i16(base + 20)?,
+            vtype: read_u8(base + 106)?,
+            model: read_u8(base + 107)?,
+            turning: read_u8(base + 108)?,
+            damagable: read_u8(base + 109)?,
+            value: [
+                read_u16(base + 110)?,
+                read_u16(base + 112)?,
+                read_u16(base + 114)?,
+                read_u16(base + 116)?,
+            ],
+            cx: read_u8(base + 118)? as i8,
+            cy: read_u8(base + 119)? as i8,
+            doors,
+        });
+        offset = doors_offset + 2 + door_count * 8;
+    }
+    if offset != data.len() {
+        return Err(format!(
+            "GTA1 car_info records end at byte {offset}, but the section is {} bytes",
+            data.len()
+        ));
+    }
+    Ok(cars)
+}
+
 // ─── Unified entry point ───────────────────────────────────────────────────
 
 /// Which GTA1 style variant a file is.
@@ -663,6 +1045,136 @@ pub struct Gta1Style {
     pub gry: Option<GryStyle>,
     /// Decoded tiles: slots 0..=255 are side tiles, 256+ are lid tiles.
     pub tiles: Vec<StySprite>,
+    /// Parsed `sprite_info` records (all sprites, in global index order).
+    pub sprites: Vec<Gta1SpriteInfo>,
+    /// Parsed `car_info` records.
+    pub cars: Vec<Gta1CarInfo>,
+    /// `sprite_numbers`: per-category counts (21 entries).
+    pub sprite_numbers: Vec<u16>,
+}
+
+const SPRITE_PAGE: usize = 256 * 256;
+
+impl Gta1Style {
+    /// Cumulative per-category sprite bases (sum of preceding counts).
+    pub fn sprite_type_bases(&self) -> Vec<usize> {
+        let mut bases = Vec::with_capacity(self.sprite_numbers.len());
+        let mut acc = 0usize;
+        for count in &self.sprite_numbers {
+            bases.push(acc);
+            acc += *count as usize;
+        }
+        bases
+    }
+
+    /// The sprite category (index into `GTA1_SPRITE_TYPE_NAMES`) of a global
+    /// sprite index, plus its base.
+    pub fn sprite_type_of(&self, index: usize) -> Option<(usize, usize)> {
+        let bases = self.sprite_type_bases();
+        for (category, &base) in bases.iter().enumerate() {
+            let count = self.sprite_numbers.get(category).copied().unwrap_or(0) as usize;
+            if index >= base && index < base + count {
+                return Some((category, base));
+            }
+        }
+        None
+    }
+
+    /// Sprite ranges per category, for filtering: `(category, start, end)`.
+    pub fn sprite_type_ranges(&self) -> Vec<(usize, usize, usize)> {
+        let bases = self.sprite_type_bases();
+        bases
+            .iter()
+            .enumerate()
+            .map(|(category, &base)| {
+                let count = self.sprite_numbers.get(category).copied().unwrap_or(0) as usize;
+                (category, base, base + count)
+            })
+            .collect()
+    }
+
+    pub fn sprite_count(&self) -> usize {
+        self.sprites.len()
+    }
+
+    pub fn sprite_info(&self, index: usize) -> Option<&Gta1SpriteInfo> {
+        self.sprites.get(index)
+    }
+
+    pub fn car_count(&self) -> usize {
+        self.cars.len()
+    }
+
+    pub fn car(&self, index: usize) -> Option<&Gta1CarInfo> {
+        self.cars.get(index)
+    }
+
+    /// Absolute sprite index of a car's first frame.
+    pub fn car_sprite_index(&self, car_index: usize) -> Option<usize> {
+        self.cars
+            .get(car_index)?
+            .sprite_index(&self.sprite_type_bases())
+    }
+
+    /// Decode one global sprite into RGBA pixels.
+    ///
+    /// Pixels are 8-bit indices into 256×256 pages of `sprite_graphics`;
+    /// palette index 0 is transparent. G24 resolves the palette through
+    /// `palette_indices` + paged CLUTs; GRY uses its flat 6-bit palette.
+    pub fn decode_sprite(&self, index: usize) -> Option<StySprite> {
+        let info = *self.sprite_info(index)?;
+        let graphics = match (&self.g24, &self.gry) {
+            (Some(g24), _) => &g24.sprite_graphics,
+            (None, Some(gry)) => &gry.sprite_graphics,
+            _ => return None,
+        };
+        let (width, height) = (info.width as usize, info.height as usize);
+        if width == 0 || height == 0 {
+            return Some(StySprite::blank(info.width as u16, info.height as u16));
+        }
+        let page = usize::try_from(info.page).ok()?;
+        let mut pixels = vec![0u8; width * height * 4];
+        for y in 0..height {
+            for x in 0..width {
+                let src = page * SPRITE_PAGE
+                    + (info.page_y as usize + y) * 256
+                    + info.page_x as usize
+                    + x;
+                let Some(&pixel) = graphics.get(src) else {
+                    continue;
+                };
+                let dst = (y * width + x) * 4;
+                if pixel == 0 {
+                    continue; // transparent
+                }
+                let rgb: [u8; 3] = match (&self.g24, &self.gry) {
+                    (Some(g24), _) => {
+                        let palette = g24.sprite_palette(info.clut);
+                        clut_lookup(&g24.clut_data, palette, pixel).unwrap_or([0, 0, 0])
+                    }
+                    (None, Some(gry)) => {
+                        let entry = pixel as usize * 3;
+                        let rgb = gry.palette.get(entry..entry + 3)?;
+                        [
+                            scale_6bit_to_8bit(rgb[0]),
+                            scale_6bit_to_8bit(rgb[1]),
+                            scale_6bit_to_8bit(rgb[2]),
+                        ]
+                    }
+                    _ => return None,
+                };
+                pixels[dst] = rgb[0];
+                pixels[dst + 1] = rgb[1];
+                pixels[dst + 2] = rgb[2];
+                pixels[dst + 3] = 255;
+            }
+        }
+        Some(StySprite {
+            width: info.width as u16,
+            height: info.height as u16,
+            pixels,
+        })
+    }
 }
 
 impl Gta1Style {
@@ -709,20 +1221,32 @@ pub fn parse_style(data: &[u8]) -> Result<Gta1Style, String> {
     if is_g24(data) {
         let g24 = parse(data)?;
         let tiles = decode_tiles(&g24)?;
+        let sprites = parse_sprite_infos(&g24.sprite_info_data)?;
+        let cars = parse_car_infos(&g24.car_data)?;
+        let sprite_numbers = g24.sprite_numbers.clone();
         Ok(Gta1Style {
             kind: Gta1Kind::G24,
             g24: Some(g24),
             gry: None,
             tiles,
+            sprites,
+            cars,
+            sprite_numbers,
         })
     } else if is_gry(data) {
         let gry = parse_gry(data)?;
         let tiles = decode_gry_tiles(&gry)?;
+        let sprites = parse_sprite_infos(&gry.sprite_info_data)?;
+        let cars = parse_car_infos(&gry.car_data)?;
+        let sprite_numbers = gry.sprite_numbers.clone();
         Ok(Gta1Style {
             kind: Gta1Kind::Gry,
             g24: None,
             gry: Some(gry),
             tiles,
+            sprites,
+            cars,
+            sprite_numbers,
         })
     } else {
         Err("Not a GTA1 G24/GRY style file".to_string())
@@ -732,6 +1256,78 @@ pub fn parse_style(data: &[u8]) -> Result<Gta1Style, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_sprite_info_variable_records() {
+        // Two records: one without deltas (12 bytes), one with 2 deltas (24 bytes).
+        let mut data = vec![0u8; 12 + 24];
+        data[0] = 10;
+        data[1] = 20;
+        data[2] = 0; // delta count
+        data[4..6].copy_from_slice(&200u16.to_le_bytes());
+        data[6..8].copy_from_slice(&3u16.to_le_bytes());
+        data[10..12].copy_from_slice(&7i16.to_le_bytes());
+        data[12] = 5;
+        data[13] = 6;
+        data[14] = 2; // delta count
+        let sprites = parse_sprite_infos(&data).unwrap();
+        assert_eq!(sprites.len(), 2);
+        assert_eq!(
+            (sprites[0].width, sprites[0].height, sprites[0].page),
+            (10, 20, 7)
+        );
+        assert_eq!(sprites[1].delta_count, 2);
+    }
+
+    #[test]
+    fn parses_car_info_variable_records() {
+        // One car with 2 doors: 174 + 16 bytes.
+        let mut data = vec![0u8; 174 + 16];
+        data[0..2].copy_from_slice(&32i16.to_le_bytes());
+        data[2..4].copy_from_slice(&64i16.to_le_bytes());
+        data[6..8].copy_from_slice(&4i16.to_le_bytes()); // spr_num
+        data[106] = 4; // vtype car
+        data[107] = 50; // model Roadster
+        data[110..112].copy_from_slice(&7u16.to_le_bytes());
+        data[172..174].copy_from_slice(&2i16.to_le_bytes()); // 2 doors
+        let cars = parse_car_infos(&data).unwrap();
+        assert_eq!(cars.len(), 1);
+        assert_eq!(cars[0].spr_num, 4);
+        assert_eq!(cars[0].vtype, 4);
+        assert_eq!(cars[0].model, 50);
+        assert_eq!(cars[0].value[0], 7);
+        assert_eq!(cars[0].doors.len(), 2);
+        // sprite index: vtype 4 -> Car category (index 5); base 0 here.
+        assert_eq!(cars[0].sprite_index(&[0; 21]), Some(4));
+    }
+
+    #[test]
+    fn rejects_truncated_car_info() {
+        let data = vec![0u8; 100];
+        assert!(parse_car_infos(&data).is_err());
+    }
+
+    #[test]
+    fn real_style002_g24_parses_cars_and_sprites() {
+        let path = "/Users/jimleseman/Opencode/GTA1/Game/gtadata/style002.g24";
+        let Ok(data) = std::fs::read(path) else {
+            eprintln!("skipping: {path} not present");
+            return;
+        };
+        let style = parse_style(&data).unwrap();
+        assert_eq!(style.kind, Gta1Kind::G24);
+        assert_eq!(style.car_count(), 40);
+        assert_eq!(style.sprite_count(), 1037);
+        // Car 0: model 54, vtype 4, spr_num 4 -> Car base 57 + 4 = 61.
+        assert_eq!(style.car(0).unwrap().model, 54);
+        assert_eq!(style.car_sprite_index(0), Some(61));
+        let sprite = style.decode_sprite(61).unwrap();
+        assert_eq!((sprite.width, sprite.height), (58, 62));
+        assert!(sprite.has_visible_pixels());
+        // Tank (car 28, vtype 14) -> Tank base 942.
+        assert_eq!(style.car_sprite_index(28), Some(942));
+        assert!(style.decode_sprite(942).unwrap().has_visible_pixels());
+    }
 
     /// Build a minimal synthetic G24 with 4 side tiles + 2 lid tiles.
     fn synthetic_g24() -> Vec<u8> {

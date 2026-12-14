@@ -452,11 +452,13 @@ impl App {
             Err(sty_error) => match gta1::parse_style(&data) {
                 Ok(gta1_style) => {
                     let notice = format!(
-                        "Loaded as GTA1 {} — showing {} tiles ({} side, {} lid).",
+                        "Loaded as GTA1 {} — {} tiles ({} side, {} lid), {} sprites, {} cars.",
                         gta1_style.kind.label(),
                         gta1_style.tile_count(),
                         gta1_style.side_tile_count(),
                         gta1_style.lid_tile_count(),
+                        gta1_style.sprite_count(),
+                        gta1_style.car_count(),
                     );
                     self.sty = None;
                     self.fon = None;
@@ -997,6 +999,25 @@ impl App {
             return Some(texture.clone());
         }
 
+        // GTA1 G24/GRY: decode from the style file's sprite pages (palette is
+        // baked into the decode, so `palette` only affects the cache key).
+        if let Some(sprite) = self.gta1.as_ref().and_then(|g| g.decode_sprite(index)) {
+            if !sprite.has_visible_pixels() {
+                return None;
+            }
+            let image = ColorImage::from_rgba_unmultiplied(
+                [sprite.width as usize, sprite.height as usize],
+                &sprite.pixels,
+            );
+            let texture = ctx.load_texture(
+                format!("gta1-sprite-{index}"),
+                image,
+                TextureOptions::NEAREST,
+            );
+            self.sprite_textures.insert(key, texture.clone());
+            return Some(texture);
+        }
+
         let sprite = self.sty.as_ref()?.parse_sprite_with_palette(
             self.palettes.as_ref()?,
             index,
@@ -1081,6 +1102,17 @@ impl App {
     }
 
     fn visible_sprite_indices(&self) -> Vec<usize> {
+        if let Some(gta1) = &self.gta1 {
+            return match self.sprite_category_filter {
+                Some(category) => gta1
+                    .sprite_type_ranges()
+                    .iter()
+                    .find(|(cat, _, _)| *cat == category)
+                    .map(|(_, start, end)| (*start..*end).collect())
+                    .unwrap_or_default(),
+                None => (0..gta1.sprite_count()).collect(),
+            };
+        }
         let Some(sty) = &self.sty else {
             return Vec::new();
         };
@@ -1112,6 +1144,31 @@ impl App {
         let visible = self.glyph_is_visible(font, glyph);
         self.glyph_visibility.insert(key, visible);
         visible
+    }
+
+    /// Restrict the active tab to what the loaded file supports:
+    /// GTA1 G24/GRY → Tiles/Sprites/Vehicles/Overview (no Fonts/Text/Palettes),
+    /// FON image set → Tiles/Overview, FON font → Fonts/Text/Overview,
+    /// GTA2 STY → everything.
+    fn clamp_tab(&mut self) {
+        let gta1_loaded = self.gta1.is_some();
+        let fon_loaded = self.fon.is_some();
+        let fon_images = self.fon.as_ref().is_some_and(|f| f.is_image_set());
+        if gta1_loaded
+            && !matches!(
+                self.tab,
+                Tab::Tiles | Tab::Sprites | Tab::Vehicles | Tab::Overview
+            )
+        {
+            self.tab = Tab::Tiles;
+        }
+        if fon_loaded && fon_images && !matches!(self.tab, Tab::Tiles | Tab::Overview) {
+            self.tab = Tab::Tiles;
+        }
+        if fon_loaded && !fon_images && !matches!(self.tab, Tab::Fonts | Tab::Text | Tab::Overview)
+        {
+            self.tab = Tab::Fonts;
+        }
     }
 
     fn toolbar(&mut self, ui: &mut egui::Ui) {
@@ -1161,10 +1218,13 @@ impl App {
                 let fon_images = self.fon.as_ref().is_some_and(|f| f.is_image_set());
                 if !gta1_loaded && !fon_loaded {
                     ui.selectable_value(&mut self.tab, Tab::Fonts, "Fonts");
-                    ui.selectable_value(&mut self.tab, Tab::Sprites, "Sprites");
-                    ui.selectable_value(&mut self.tab, Tab::Vehicles, "Vehicles");
                 } else if fon_loaded && !fon_images {
                     ui.selectable_value(&mut self.tab, Tab::Fonts, "Fonts");
+                }
+                if !fon_loaded {
+                    // GTA2 STY and GTA1 G24/GRY both expose sprites and vehicles.
+                    ui.selectable_value(&mut self.tab, Tab::Sprites, "Sprites");
+                    ui.selectable_value(&mut self.tab, Tab::Vehicles, "Vehicles");
                 }
                 ui.selectable_value(&mut self.tab, Tab::Tiles, "Tiles");
                 if !gta1_loaded && !fon_loaded {
@@ -1174,18 +1234,7 @@ impl App {
                     ui.selectable_value(&mut self.tab, Tab::Text, "Text");
                 }
                 ui.selectable_value(&mut self.tab, Tab::Overview, "Overview");
-                if gta1_loaded && !matches!(self.tab, Tab::Tiles | Tab::Overview) {
-                    self.tab = Tab::Tiles;
-                }
-                if fon_loaded && fon_images && !matches!(self.tab, Tab::Tiles | Tab::Overview) {
-                    self.tab = Tab::Tiles;
-                }
-                if fon_loaded
-                    && !fon_images
-                    && !matches!(self.tab, Tab::Fonts | Tab::Text | Tab::Overview)
-                {
-                    self.tab = Tab::Fonts;
-                }
+                self.clamp_tab();
 
                 if let Some(path) = &self.loaded_path {
                     ui.separator();
@@ -1926,21 +1975,27 @@ impl App {
     }
 
     fn sprite_grid(&mut self, ui: &mut egui::Ui) {
-        if self.sty.is_none() {
+        let gta1 = self.gta1.is_some();
+        if self.sty.is_none() && !gta1 {
             ui.heading("No file loaded");
             ui.add_space(8.0);
-            ui.label("Open a .sty file with the field above, or drag one onto this window.");
+            ui.label(
+                "Open a .sty/.g24/.gry file with the field above, or drag one onto this window.",
+            );
             return;
         }
 
-        let total = self
-            .sty
-            .as_ref()
-            .map(|sty| sty.sprite_index_count())
-            .unwrap_or(0);
+        let total = if gta1 {
+            self.gta1.as_ref().map(|g| g.sprite_count()).unwrap_or(0)
+        } else {
+            self.sty
+                .as_ref()
+                .map(|sty| sty.sprite_index_count())
+                .unwrap_or(0)
+        };
         if total == 0 {
             ui.heading("No sprites");
-            ui.label("This file has no SPRX sprite table.");
+            ui.label("This file has no sprite table.");
             return;
         }
 
@@ -1950,32 +2005,35 @@ impl App {
 
         ui.horizontal(|ui| {
             ui.heading("Sprites");
-            ui.label(format!(
-                "{} total",
-                self.sty
-                    .as_ref()
-                    .map(|sty| sty.sprite_index_count())
-                    .unwrap_or(0)
-            ));
-            ui.separator();
-            export_format_controls(ui, self);
-            ui.separator();
-            if ui.button("Export sheet…").clicked() {
-                self.export_sprite_sheet();
+            ui.label(format!("{total} total"));
+            if !gta1 {
+                ui.separator();
+                export_format_controls(ui, self);
+                ui.separator();
+                if ui.button("Export sheet…").clicked() {
+                    self.export_sprite_sheet();
+                }
             }
         });
 
         let mut category_filter = self.sprite_category_filter;
         ui.horizontal(|ui| {
             ui.label("Category");
+            // GTA2 STY has 6 SPRB categories; GTA1 G24/GRY has 21 sprite types.
+            let labels: &[&str] = if gta1 {
+                &gta1::GTA1_SPRITE_TYPE_NAMES
+            } else {
+                &SPRITE_CATEGORY_LABELS
+            };
+            let selected_label = match category_filter {
+                Some(category) => labels.get(category).copied().unwrap_or("?").to_string(),
+                None => "All sprites".to_string(),
+            };
             egui::ComboBox::from_id_salt("sprite-category-filter")
-                .selected_text(match category_filter {
-                    Some(category) => SPRITE_CATEGORY_LABELS[category].to_string(),
-                    None => "All sprites".to_string(),
-                })
+                .selected_text(selected_label)
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut category_filter, None, "All sprites");
-                    for (category, label) in SPRITE_CATEGORY_LABELS.iter().enumerate() {
+                    for (category, label) in labels.iter().enumerate() {
                         ui.selectable_value(&mut category_filter, Some(category), *label);
                     }
                 });
@@ -2020,14 +2078,23 @@ impl App {
     }
 
     fn sprite_cell(&mut self, ui: &mut egui::Ui, index: usize) {
-        let entry = self.sty.as_ref().and_then(|sty| sty.sprite_entry(index));
+        // (width, height, is_empty) — GTA2 from the SPRX entry, GTA1 from sprite_info.
+        let entry = if let Some(gta1) = self.gta1.as_ref() {
+            gta1.sprite_info(index)
+                .map(|info| (info.width as u16, info.height as u16, info.size == 0))
+        } else {
+            self.sty
+                .as_ref()
+                .and_then(|sty| sty.sprite_entry(index))
+                .map(|entry| (entry.width, entry.height, entry.is_empty()))
+        };
 
         ui.vertical(|ui| {
             let (rect, response) = ui.allocate_exact_size(Vec2::splat(GLYPH_CELL), Sense::click());
             paint_checkerboard(ui, rect, 7.0);
 
             match entry {
-                Some(entry) if !entry.is_empty() => {
+                Some((width, height, false)) => {
                     if let Some(texture) = self.ensure_sprite_texture(
                         ui.ctx(),
                         index,
@@ -2038,13 +2105,12 @@ impl App {
                         },
                     ) {
                         let scale = fit_scale(
-                            entry.width as f32,
-                            entry.height as f32,
+                            width as f32,
+                            height as f32,
                             GLYPH_CELL - 8.0,
                             GLYPH_CELL - 8.0,
                         );
-                        let size =
-                            Vec2::new(entry.width as f32 * scale, entry.height as f32 * scale);
+                        let size = Vec2::new(width as f32 * scale, height as f32 * scale);
                         let image_rect = Rect::from_center_size(rect.center(), size);
                         egui::Image::from_texture((texture.id(), size))
                             .texture_options(TextureOptions::NEAREST)
@@ -2059,7 +2125,7 @@ impl App {
                         );
                     }
                 }
-                Some(_) => {
+                Some((_, _, true)) => {
                     ui.painter().text(
                         rect.center(),
                         egui::Align2::CENTER_CENTER,
@@ -2100,9 +2166,113 @@ impl App {
         egui::ScrollArea::vertical().show(ui, |ui| self.sprite_inspector_inner(ui));
     }
 
+    /// Inspector for a GTA1 G24/GRY sprite.
+    fn gta1_sprite_inspector(&mut self, ui: &mut egui::Ui) {
+        let Some(gta1) = self.gta1.as_ref() else {
+            ui.label("No GTA1 file loaded.");
+            return;
+        };
+        let index = self
+            .selected_sprite
+            .min(gta1.sprite_count().saturating_sub(1));
+        let Some(info) = gta1.sprite_info(index).copied() else {
+            ui.label("No sprite selected.");
+            return;
+        };
+        let (category, base) = gta1
+            .sprite_type_of(index)
+            .map(|(category, base)| (category, base))
+            .unwrap_or((usize::MAX, 0));
+        let category_name = gta1::GTA1_SPRITE_TYPE_NAMES
+            .get(category)
+            .copied()
+            .unwrap_or("?");
+
+        ui.label(format!("Sprite {index}"));
+        ui.add_space(4.0);
+        egui::Grid::new("gta1-sprite-metadata")
+            .num_columns(2)
+            .spacing([10.0, 4.0])
+            .show(ui, |ui| {
+                ui.label("Category");
+                ui.monospace(format!(
+                    "{category_name} ({}..{})",
+                    base,
+                    base + gta1.sprite_numbers.get(category).copied().unwrap_or(0) as usize
+                ));
+                ui.end_row();
+                ui.label("Size");
+                ui.monospace(format!("{} × {}", info.width, info.height));
+                ui.end_row();
+                ui.label("Bytes/frame");
+                ui.monospace(info.size.to_string());
+                ui.end_row();
+                ui.label("CLUT");
+                ui.monospace(info.clut.to_string());
+                ui.end_row();
+                ui.label("Page");
+                ui.monospace(format!(
+                    "{} @ ({}, {})",
+                    info.page, info.page_x, info.page_y
+                ));
+                ui.end_row();
+                ui.label("Deltas");
+                ui.monospace(info.delta_count.to_string());
+                ui.end_row();
+            });
+        ui.add_space(8.0);
+
+        if let Some(texture) = self.ensure_sprite_texture(ui.ctx(), index, SpritePalette::Own) {
+            let size = texture.resolution_vec2() * self.sprite_zoom.max(1.0);
+            ui.add(
+                egui::Image::from_texture(&texture)
+                    .texture_options(TextureOptions::NEAREST)
+                    .fit_to_exact_size(size),
+            );
+        } else {
+            ui.label("transparent");
+        }
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.label("Zoom");
+            ui.add(egui::Slider::new(&mut self.sprite_zoom, 1.0..=16.0).logarithmic(true));
+        });
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            export_format_controls(ui, self);
+            if ui.button("Export image…").clicked() {
+                self.export_gta1_sprite_image(index);
+            }
+        });
+    }
+
+    fn export_gta1_sprite_image(&mut self, index: usize) {
+        let Some(sprite) = self.gta1.as_ref().and_then(|g| g.decode_sprite(index)) else {
+            self.error = Some("This sprite could not be decoded.".to_string());
+            return;
+        };
+        let name = format!("gta1-sprite-{index}.{}", self.export_format.extension());
+        let Some(path) = save_image_dialog(&name, "Save sprite image", self.export_format) else {
+            return;
+        };
+        let result = write_image(
+            &path,
+            sprite.width as u32,
+            sprite.height as u32,
+            sprite.pixels,
+            self.export_format,
+        );
+        self.report_export(path, result);
+    }
+
     fn sprite_inspector_inner(&mut self, ui: &mut egui::Ui) {
         ui.heading("Sprite inspector");
         ui.add_space(4.0);
+
+        if self.gta1.is_some() {
+            self.gta1_sprite_inspector(ui);
+            return;
+        }
 
         let metadata = {
             let Some(sty) = self.sty.as_ref() else {
@@ -2455,6 +2625,10 @@ impl App {
     }
 
     fn vehicles_tab(&mut self, ui: &mut egui::Ui) {
+        if self.gta1.is_some() {
+            self.gta1_vehicles_tab(ui);
+            return;
+        }
         egui::Panel::left("vehicle-list")
             .resizable(true)
             .default_size(230.0)
@@ -2468,6 +2642,193 @@ impl App {
             });
 
         egui::CentralPanel::default().show(ui, |ui| self.vehicle_preview(ui));
+    }
+
+    /// Vehicles tab for a GTA1 G24/GRY file: cars from `car_info`, each with
+    /// its sprite (category base + spr_num).
+    fn gta1_vehicles_tab(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::left("gta1-vehicle-list")
+            .resizable(true)
+            .default_size(260.0)
+            .show(ui, |ui| self.gta1_vehicle_list(ui));
+
+        egui::Panel::right("gta1-vehicle-inspector")
+            .resizable(true)
+            .default_size(320.0)
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| self.gta1_vehicle_inspector(ui));
+            });
+
+        egui::CentralPanel::default().show(ui, |ui| self.gta1_vehicle_preview(ui));
+    }
+
+    fn gta1_vehicle_list(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Vehicles");
+        ui.add_space(4.0);
+        let Some(gta1) = self.gta1.as_ref() else {
+            ui.label("No GTA1 file loaded.");
+            return;
+        };
+        if gta1.car_count() == 0 {
+            ui.label("This file has no car-info section.");
+            return;
+        }
+        ui.label(format!("{} cars", gta1.car_count()));
+        ui.separator();
+        if self.selected_vehicle >= gta1.car_count() {
+            self.selected_vehicle = gta1.car_count() - 1;
+        }
+        let scroll_to_selected = self.vehicle_scroll_to_selected;
+        let mut selected = None;
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            for index in 0..gta1.car_count() {
+                let car = &gta1.cars[index];
+                let is_selected = self.selected_vehicle == index;
+                let sprite = gta1
+                    .car_sprite_index(index)
+                    .map(|sprite| format!("sprite {sprite}"))
+                    .unwrap_or_else(|| "no sprite".to_string());
+                let response = selectable_list_row(ui, is_selected, &car.label(), &sprite);
+                if is_selected && scroll_to_selected {
+                    response.scroll_to_me(Some(egui::Align::Center));
+                }
+                if response.clicked() {
+                    selected = Some(index);
+                }
+            }
+        });
+        if scroll_to_selected {
+            self.vehicle_scroll_to_selected = false;
+        }
+        if let Some(index) = selected {
+            self.selected_vehicle = index;
+            if let Some(gta1) = self.gta1.as_ref() {
+                if let Some(sprite) = gta1.car_sprite_index(index) {
+                    self.selected_sprite = sprite;
+                }
+            }
+        }
+    }
+
+    fn gta1_vehicle_inspector(&mut self, ui: &mut egui::Ui) {
+        let Some(gta1) = self.gta1.as_ref() else {
+            return;
+        };
+        let Some(car) = gta1.car(self.selected_vehicle).cloned() else {
+            ui.label("No car selected.");
+            return;
+        };
+        let sprite_index = gta1.car_sprite_index(self.selected_vehicle);
+
+        ui.heading(car.label());
+        ui.add_space(4.0);
+        egui::Grid::new("gta1-vehicle-metadata")
+            .num_columns(4)
+            .spacing([10.0, 4.0])
+            .show(ui, |ui| {
+                ui.label("Entry ID");
+                ui.monospace(self.selected_vehicle.to_string());
+                ui.label("Model ID");
+                ui.monospace(car.model.to_string());
+                ui.end_row();
+                ui.label("Vtype");
+                ui.monospace(format!(
+                    "{} ({})",
+                    gta1::gta1_vtype_name(car.vtype),
+                    car.vtype
+                ));
+                ui.label("Spr num");
+                ui.monospace(car.spr_num.to_string());
+                ui.end_row();
+                ui.label("Sprite ID");
+                match sprite_index {
+                    Some(sprite) => ui.monospace(format!("{sprite}")),
+                    None => ui.monospace("none"),
+                };
+                ui.label("Dimensions");
+                ui.monospace(format!("{} × {} × {}", car.width, car.height, car.depth));
+                ui.end_row();
+                ui.label("Weight");
+                ui.monospace(car.weight.to_string());
+                ui.label("Value (cranes)");
+                ui.monospace(format!("{:?}", car.value));
+                ui.end_row();
+                ui.label("Max speed");
+                ui.monospace(car.max_speed.to_string());
+                ui.label("Min speed");
+                ui.monospace(car.min_speed.to_string());
+                ui.end_row();
+                ui.label("Acceleration");
+                ui.monospace(car.acceleration.to_string());
+                ui.label("Braking");
+                ui.monospace(car.braking.to_string());
+                ui.end_row();
+                ui.label("Grip");
+                ui.monospace(car.grip.to_string());
+                ui.label("Handling");
+                ui.monospace(car.handling.to_string());
+                ui.end_row();
+                ui.label("Turning");
+                ui.monospace(car.turning.to_string());
+                ui.label("Damagable");
+                ui.monospace(car.damagable.to_string());
+                ui.end_row();
+                ui.label("Centre of mass");
+                ui.monospace(format!("({}, {})", car.cx, car.cy));
+                ui.label("Doors");
+                ui.monospace(car.doors.len().to_string());
+                ui.end_row();
+            });
+        if !car.doors.is_empty() {
+            ui.add_space(6.0);
+            ui.label("Door positions (rpy, rpx, object, delta):");
+            for door in &car.doors {
+                ui.monospace(format!(
+                    "({}, {}, {}, {})",
+                    door.rpy, door.rpx, door.object, door.delta
+                ));
+            }
+        }
+    }
+
+    fn gta1_vehicle_preview(&mut self, ui: &mut egui::Ui) {
+        egui::ScrollArea::both().show(ui, |ui| {
+            ui.heading("Vehicle preview");
+            ui.add_space(4.0);
+            let Some(gta1) = self.gta1.as_ref() else {
+                return;
+            };
+            let Some(car) = gta1.car(self.selected_vehicle) else {
+                ui.label("No car selected.");
+                return;
+            };
+            ui.label(format!("Selected: {}", car.label()));
+            ui.horizontal(|ui| {
+                ui.label("Zoom");
+                ui.add(egui::Slider::new(&mut self.vehicle_zoom, 1.0..=16.0).logarithmic(true));
+            });
+            ui.add_space(6.0);
+            match gta1.car_sprite_index(self.selected_vehicle) {
+                Some(sprite_index) => {
+                    ui.label(format!("Sprite {sprite_index}"));
+                    if let Some(texture) =
+                        self.ensure_sprite_texture(ui.ctx(), sprite_index, SpritePalette::Own)
+                    {
+                        let size = texture.resolution_vec2() * self.vehicle_zoom.max(1.0);
+                        ui.add(
+                            egui::Image::from_texture(&texture)
+                                .texture_options(TextureOptions::NEAREST)
+                                .fit_to_exact_size(size),
+                        );
+                    } else {
+                        ui.label("Sprite has no visible pixels.");
+                    }
+                }
+                None => {
+                    ui.label("This car has no sprite (unknown vtype).");
+                }
+            }
+        });
     }
 
     fn vehicle_list(&mut self, ui: &mut egui::Ui) {
@@ -4729,6 +5090,12 @@ impl App {
                     ui.label("Atlas slots");
                     ui.monospace(gta1.tile_count().to_string());
                     ui.end_row();
+                    ui.label("Sprites");
+                    ui.monospace(gta1.sprite_count().to_string());
+                    ui.end_row();
+                    ui.label("Cars");
+                    ui.monospace(gta1.car_count().to_string());
+                    ui.end_row();
                 });
             return;
         }
@@ -5204,6 +5571,7 @@ impl App {
             };
             if let Some(tab) = tab {
                 self.tab = tab;
+                self.clamp_tab();
             }
         }
 
@@ -6880,6 +7248,12 @@ mod ui_tests {
         let style = gta1::parse_style(&data).unwrap();
         assert_eq!(style.kind, gta1::Gta1Kind::Gry);
         assert!(style.tile_count() > 256);
+        assert_eq!(style.car_count(), 1);
+        assert_eq!(style.sprite_count(), 1);
+        assert_eq!(style.car_sprite_index(0), Some(0));
+        let sprite = style.decode_sprite(0).unwrap();
+        assert_eq!((sprite.width, sprite.height), (8, 8));
+        assert!(sprite.has_visible_pixels());
 
         let mut app = App::new_inner(None, false);
         app.file_size = data.len();
@@ -6887,10 +7261,12 @@ mod ui_tests {
         app.tab = Tab::Tiles;
 
         let ctx = egui::Context::default();
-        for tab in [Tab::Tiles, Tab::Overview] {
+        for tab in [Tab::Tiles, Tab::Sprites, Tab::Vehicles, Tab::Overview] {
             app.tab = tab;
             run_frame(&ctx, |ui| match tab {
                 Tab::Tiles => app.tiles_tab(ui),
+                Tab::Sprites => app.sprites_tab(ui),
+                Tab::Vehicles => app.vehicles_tab(ui),
                 Tab::Overview => {
                     egui::CentralPanel::default().show(ui, |ui| app.overview(ui));
                 }
@@ -6908,6 +7284,30 @@ mod ui_tests {
         let extra = (4 - (total_blocks % 4)) % 4;
         let tile_data_size = (total_blocks + extra) * TILE_BYTES;
 
+        // One car (vtype 4 = standard car, model 1, one door) and one 8x8
+        // sprite in the Car category (sprite_numbers[5] = 1).
+        let mut car = vec![0u8; 174 + 8];
+        car[0..6].copy_from_slice(&[32i16, 64i16, 10i16].map(|v| v.to_le_bytes()).concat());
+        car[6..8].copy_from_slice(&0i16.to_le_bytes()); // spr_num
+        car[106] = 4; // vtype: standard car
+        car[107] = 1; // model: Bug
+        car[172..174].copy_from_slice(&1i16.to_le_bytes()); // one door
+        let car_size = car.len() as u32;
+
+        let mut sprite_info = vec![0u8; 12];
+        sprite_info[0] = 8; // width
+        sprite_info[1] = 8; // height
+        sprite_info[2] = 0; // delta count
+        sprite_info[4..6].copy_from_slice(&64u16.to_le_bytes()); // size
+        let sprite_info_size = sprite_info.len() as u32;
+
+        let sprite_graphics = vec![200u8; 64];
+        let sprite_graphics_size = sprite_graphics.len() as u32;
+
+        let mut sprite_numbers = vec![0u16; 21];
+        sprite_numbers[5] = 1; // Car category
+        let sprite_numbers_size = (sprite_numbers.len() * 2) as u32;
+
         let mut data = Vec::new();
         let fields: [u32; 13] = [
             gta1::GRY_VERSION,
@@ -6919,10 +7319,10 @@ mod ui_tests {
             65536,
             1024,
             0,
-            0,
-            0,
-            0,
-            0,
+            car_size,
+            sprite_info_size,
+            sprite_graphics_size,
+            sprite_numbers_size,
         ];
         for field in &fields {
             data.extend_from_slice(&field.to_le_bytes());
@@ -6936,6 +7336,12 @@ mod ui_tests {
         }
         data.extend_from_slice(&remaps);
         data.extend_from_slice(&[0u8; 1024]);
+        data.extend_from_slice(&car);
+        data.extend_from_slice(&sprite_info);
+        data.extend_from_slice(&sprite_graphics);
+        for number in &sprite_numbers {
+            data.extend_from_slice(&number.to_le_bytes());
+        }
         data
     }
 
@@ -6984,10 +7390,12 @@ mod ui_tests {
         app.tab = Tab::Tiles;
 
         let ctx = egui::Context::default();
-        for tab in [Tab::Tiles, Tab::Overview] {
+        for tab in [Tab::Tiles, Tab::Sprites, Tab::Vehicles, Tab::Overview] {
             app.tab = tab;
             run_frame(&ctx, |ui| match tab {
                 Tab::Tiles => app.tiles_tab(ui),
+                Tab::Sprites => app.sprites_tab(ui),
+                Tab::Vehicles => app.vehicles_tab(ui),
                 Tab::Overview => {
                     egui::CentralPanel::default().show(ui, |ui| app.overview(ui));
                 }

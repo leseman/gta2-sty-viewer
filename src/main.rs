@@ -1157,7 +1157,7 @@ impl App {
         if gta1_loaded
             && !matches!(
                 self.tab,
-                Tab::Tiles | Tab::Sprites | Tab::Vehicles | Tab::Overview
+                Tab::Tiles | Tab::Sprites | Tab::Vehicles | Tab::Palettes | Tab::Overview
             )
         {
             self.tab = Tab::Tiles;
@@ -1227,7 +1227,8 @@ impl App {
                     ui.selectable_value(&mut self.tab, Tab::Vehicles, "Vehicles");
                 }
                 ui.selectable_value(&mut self.tab, Tab::Tiles, "Tiles");
-                if !gta1_loaded && !fon_loaded {
+                if !fon_loaded {
+                    // GTA2 STY (PALB/PALX/PPAL) and GTA1 G24/GRY (CLUTs) both have palettes.
                     ui.selectable_value(&mut self.tab, Tab::Palettes, "Palettes");
                 }
                 if (!gta1_loaded && !fon_loaded) || (fon_loaded && !fon_images) {
@@ -4133,12 +4134,315 @@ impl App {
     }
 
     fn palettes_tab(&mut self, ui: &mut egui::Ui) {
+        if self.gta1.is_some() {
+            self.gta1_palettes_tab(ui);
+            return;
+        }
         egui::Panel::right("palette-info")
             .resizable(true)
             .default_size(300.0)
             .show(ui, |ui| self.palette_info(ui));
 
         egui::CentralPanel::default().show(ui, |ui| self.palette_grid(ui));
+    }
+
+    /// Palettes tab for a GTA1 G24/GRY file: physical CLUTs (G24, 64 per
+    /// 64 KiB page) or the single flat 6-bit palette (GRY).
+    fn gta1_palettes_tab(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::right("gta1-palette-info")
+            .resizable(true)
+            .default_size(300.0)
+            .show(ui, |ui| self.gta1_palette_info(ui));
+
+        egui::CentralPanel::default().show(ui, |ui| self.gta1_palette_grid(ui));
+    }
+
+    fn gta1_palette_grid(&mut self, ui: &mut egui::Ui) {
+        let Some(gta1) = self.gta1.as_ref() else {
+            ui.heading("No GTA1 file loaded");
+            return;
+        };
+        let palette_count = gta1.palette_count();
+        if palette_count == 0 {
+            ui.heading("No palette data");
+            return;
+        }
+
+        let mut selected = (self.selected_physical_palette as usize).min(palette_count - 1);
+        let referenced = gta1.referenced_palettes();
+
+        ui.heading("Palette browser");
+        ui.horizontal(|ui| {
+            ui.label("Physical palette");
+            ui.add(egui::DragValue::new(&mut selected).range(0..=palette_count - 1));
+            ui.label(format!(
+                "of {palette_count} ({} page(s) of 64)",
+                palette_count.div_ceil(64)
+            ));
+            if referenced.contains(&(selected as u16)) {
+                ui.label(
+                    RichText::new("referenced")
+                        .small()
+                        .color(Color32::from_rgb(120, 200, 120)),
+                );
+            } else {
+                ui.label(RichText::new("unused slot").small().color(Color32::GRAY));
+            }
+        });
+        ui.label("Hover a swatch for its RGB value, or click it to inspect the colour below. Index 0 is transparent in sprites.");
+        ui.add_space(4.0);
+
+        let colours: Vec<[u8; 3]> = gta1.palette_rgb(selected as u16);
+        ui.horizontal(|ui| {
+            ui.strong(format!("Physical palette {selected}"));
+            ui.separator();
+            export_format_controls(ui, self);
+            ui.separator();
+            if ui.button("Export PNG…").clicked() {
+                self.export_gta1_palette_png(selected as u16);
+            }
+        });
+
+        self.selected_physical_palette = selected as u16;
+
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            egui::Grid::new("gta1-palette-swatches")
+                .num_columns(16)
+                .spacing([3.0, 3.0])
+                .show(ui, |ui| {
+                    for (index, colour) in colours.iter().enumerate() {
+                        if index > 0 && index % 16 == 0 {
+                            ui.end_row();
+                        }
+                        let (rect, response) =
+                            ui.allocate_exact_size(Vec2::splat(30.0), Sense::click());
+                        let color = Color32::from_rgb(colour[0], colour[1], colour[2]);
+                        ui.painter().rect_filled(rect, 2.0, color);
+                        ui.painter().rect_stroke(
+                            rect,
+                            2.0,
+                            Stroke::new(
+                                if self.selected_palette_item == Some(index as u8) {
+                                    2.0_f32
+                                } else {
+                                    1.0_f32
+                                },
+                                if self.selected_palette_item == Some(index as u8) {
+                                    Color32::LIGHT_BLUE
+                                } else {
+                                    Color32::from_gray(70)
+                                },
+                            ),
+                            StrokeKind::Inside,
+                        );
+                        let brightness = colour[0] as u16 + colour[1] as u16 + colour[2] as u16;
+                        let text_colour = if brightness > 380 {
+                            Color32::BLACK
+                        } else {
+                            Color32::WHITE
+                        };
+                        ui.painter().text(
+                            rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            index.to_string(),
+                            egui::FontId::monospace(8.0),
+                            text_colour,
+                        );
+                        let clicked = response.clicked();
+                        response.on_hover_text(format!(
+                            "#{index:03}  #{:02X}{:02X}{:02X}",
+                            colour[0], colour[1], colour[2]
+                        ));
+                        if clicked {
+                            self.selected_palette_item = Some(index as u8);
+                        }
+                    }
+                });
+
+            if let Some(item) = self.selected_palette_item {
+                let colour = colours.get(item as usize).copied().unwrap_or([0, 0, 0]);
+                ui.add_space(6.0);
+                ui.separator();
+                ui.strong("Selected palette item");
+                ui.add_space(2.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Index");
+                        ui.monospace(item.to_string());
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Color");
+                        ui.monospace(format!("rgb({}, {}, {})", colour[0], colour[1], colour[2]));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Hex");
+                        ui.monospace(format!(
+                            "#{:02x}{:02x}{:02x}",
+                            colour[0], colour[1], colour[2]
+                        ));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Palette");
+                        ui.monospace(format!("Physical {selected}"));
+                    });
+                });
+            }
+        });
+    }
+
+    fn gta1_palette_info(&mut self, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.heading("Palette data");
+            ui.add_space(4.0);
+            let Some(gta1) = self.gta1.as_ref() else {
+                ui.label("No GTA1 file loaded.");
+                return;
+            };
+            let palette_count = gta1.palette_count();
+            let referenced = gta1.referenced_palettes();
+            egui::Grid::new("gta1-palette-info-grid")
+                .num_columns(2)
+                .spacing([10.0, 4.0])
+                .show(ui, |ui| {
+                    ui.label("Format");
+                    ui.monospace(gta1.kind.label().to_string());
+                    ui.end_row();
+                    ui.label("Physical palettes");
+                    ui.monospace(palette_count.to_string());
+                    ui.end_row();
+                    ui.label("Pages of 64");
+                    ui.monospace(palette_count.div_ceil(64).to_string());
+                    ui.end_row();
+                    if let Some(g24) = &gta1.g24 {
+                        ui.label("Tile CLUTs");
+                        ui.monospace(g24.tile_clut_count().to_string());
+                        ui.end_row();
+                        ui.label("Sprite CLUTs");
+                        ui.monospace(
+                            (g24.header.sprite_clut_size as usize / PALETTE_BYTES_G24).to_string(),
+                        );
+                        ui.end_row();
+                        ui.label("Car remap CLUTs");
+                        ui.monospace(
+                            (g24.header.newcar_clut_size as usize / PALETTE_BYTES_G24).to_string(),
+                        );
+                        ui.end_row();
+                        ui.label("Font CLUTs");
+                        ui.monospace(
+                            (g24.header.font_clut_size as usize / PALETTE_BYTES_G24).to_string(),
+                        );
+                        ui.end_row();
+                    }
+                    if gta1.remap_table_count() > 0 {
+                        ui.label("Remap tables");
+                        ui.monospace(gta1.remap_table_count().to_string());
+                        ui.end_row();
+                    }
+                    ui.label("Referenced palettes");
+                    ui.monospace(referenced.len().to_string());
+                    ui.end_row();
+                });
+
+            ui.add_space(6.0);
+            ui.separator();
+            ui.heading("Palette usage");
+            let current = (self.selected_physical_palette as usize).min(palette_count - 1) as u16;
+            ui.strong(format!("Palette ID: {current}"));
+            if let Some(g24) = &gta1.g24 {
+                let tile_cluts = g24.tile_clut_count();
+                let sprite_cluts = g24.header.sprite_clut_size as usize / PALETTE_BYTES_G24;
+                let tile_refs = g24
+                    .palette_indices
+                    .iter()
+                    .take(tile_cluts)
+                    .filter(|&&p| p == current)
+                    .count();
+                let sprite_refs: Vec<u16> = (0..sprite_cluts)
+                    .filter(|&i| g24.palette_indices.get(tile_cluts + i) == Some(&current))
+                    .map(|i| i as u16)
+                    .collect();
+                ui.label(format!("Tile CLUT references: {tile_refs}"));
+                if sprite_refs.is_empty() {
+                    ui.label("No sprite CLUT uses this palette.");
+                } else {
+                    ui.label(format!("Sprite CLUTs: {}", ranges_text(&sprite_refs)));
+                }
+            } else {
+                ui.label("GRY uses the single flat palette for all sprites and tiles.");
+            }
+
+            ui.add_space(6.0);
+            ui.separator();
+            ui.heading("Physical palettes");
+            ui.label("Button colour is the average of the palette colours.");
+            ui.add_space(4.0);
+            let pages = palette_count.div_ceil(64);
+            let mut clicked = None;
+            for page in 0..pages {
+                let start = page * 64;
+                let end = (start + 64).min(palette_count);
+                ui.label(RichText::new(format!("Page {page}")).strong());
+                ui.horizontal_wrapped(|ui| {
+                    for physical in start..end {
+                        let physical = physical as u16;
+                        let colours = gta1.palette_rgb(physical);
+                        let average = average_colour(&colours);
+                        let selected = self.selected_physical_palette == physical;
+                        let is_referenced = referenced.contains(&physical);
+                        let text = if is_referenced {
+                            RichText::new(physical.to_string())
+                                .color(text_colour_for(average))
+                                .monospace()
+                        } else {
+                            RichText::new(physical.to_string())
+                                .color(Color32::GRAY)
+                                .monospace()
+                        };
+                        let button = egui::Button::new(text)
+                            .small()
+                            .fill(average)
+                            .stroke(if selected {
+                                Stroke::new(2.0_f32, Color32::LIGHT_BLUE)
+                            } else {
+                                Stroke::NONE
+                            });
+                        let response = ui.add(button);
+                        if response.clicked() {
+                            clicked = Some(physical);
+                        }
+                        response.on_hover_text(format!(
+                            "Physical palette {physical} (page {page})\nAverage colour: #{:02x}{:02x}{:02x}\n{}",
+                            average.r(),
+                            average.g(),
+                            average.b(),
+                            if is_referenced {
+                                "Referenced by the palette-index table"
+                            } else {
+                                "Not referenced (unused slot)"
+                            }
+                        ));
+                    }
+                });
+            }
+            if let Some(physical) = clicked {
+                self.selected_physical_palette = physical;
+                self.selected_palette_item = None;
+            }
+        });
+    }
+
+    fn export_gta1_palette_png(&mut self, palette: u16) {
+        let Some(gta1) = self.gta1.as_ref() else {
+            return;
+        };
+        let colours = gta1.palette_rgb(palette);
+        let name = format!("gta1-palette-{palette}.{}", self.export_format.extension());
+        let Some(path) = save_image_dialog(&name, "Export palette", self.export_format) else {
+            return;
+        };
+        let (width, height, pixels) = palette_png(&colours);
+        let result = write_image(&path, width, height, pixels, self.export_format);
+        self.report_export(path, result);
     }
 
     fn palette_grid(&mut self, ui: &mut egui::Ui) {
@@ -5095,6 +5399,9 @@ impl App {
                     ui.end_row();
                     ui.label("Cars");
                     ui.monospace(gta1.car_count().to_string());
+                    ui.end_row();
+                    ui.label("Palettes");
+                    ui.monospace(gta1.palette_count().to_string());
                     ui.end_row();
                 });
             return;
@@ -6646,6 +6953,23 @@ fn build_sheet(items: &[(u16, u16, Vec<u8>)]) -> Option<(u32, u32, Vec<u8>)> {
     Some((width, height, sheet))
 }
 
+/// GTA1 CLUT entry size in bytes (256 entries × 4 bytes BGRA).
+const PALETTE_BYTES_G24: usize = 256 * 4;
+
+/// Average colour of a palette, for the palette-page buttons.
+fn average_colour(colours: &[[u8; 3]]) -> Color32 {
+    let mut r = 0u32;
+    let mut g = 0u32;
+    let mut b = 0u32;
+    for colour in colours {
+        r += colour[0] as u32;
+        g += colour[1] as u32;
+        b += colour[2] as u32;
+    }
+    let n = colours.len().max(1) as u32;
+    Color32::from_rgb((r / n) as u8, (g / n) as u8, (b / n) as u8)
+}
+
 fn palette_png(colours: &[[u8; 3]]) -> (u32, u32, Vec<u8>) {
     const CELL: u32 = 16;
     const COLUMNS: u32 = 16;
@@ -7261,12 +7585,19 @@ mod ui_tests {
         app.tab = Tab::Tiles;
 
         let ctx = egui::Context::default();
-        for tab in [Tab::Tiles, Tab::Sprites, Tab::Vehicles, Tab::Overview] {
+        for tab in [
+            Tab::Tiles,
+            Tab::Sprites,
+            Tab::Vehicles,
+            Tab::Palettes,
+            Tab::Overview,
+        ] {
             app.tab = tab;
             run_frame(&ctx, |ui| match tab {
                 Tab::Tiles => app.tiles_tab(ui),
                 Tab::Sprites => app.sprites_tab(ui),
                 Tab::Vehicles => app.vehicles_tab(ui),
+                Tab::Palettes => app.palettes_tab(ui),
                 Tab::Overview => {
                     egui::CentralPanel::default().show(ui, |ui| app.overview(ui));
                 }
@@ -7390,12 +7721,19 @@ mod ui_tests {
         app.tab = Tab::Tiles;
 
         let ctx = egui::Context::default();
-        for tab in [Tab::Tiles, Tab::Sprites, Tab::Vehicles, Tab::Overview] {
+        for tab in [
+            Tab::Tiles,
+            Tab::Sprites,
+            Tab::Vehicles,
+            Tab::Palettes,
+            Tab::Overview,
+        ] {
             app.tab = tab;
             run_frame(&ctx, |ui| match tab {
                 Tab::Tiles => app.tiles_tab(ui),
                 Tab::Sprites => app.sprites_tab(ui),
                 Tab::Vehicles => app.vehicles_tab(ui),
+                Tab::Palettes => app.palettes_tab(ui),
                 Tab::Overview => {
                     egui::CentralPanel::default().show(ui, |ui| app.overview(ui));
                 }

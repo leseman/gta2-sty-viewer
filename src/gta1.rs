@@ -962,7 +962,7 @@ pub fn parse_car_infos(data: &[u8]) -> Result<Vec<Gta1CarInfo>, String> {
     let mut offset = 0usize;
     while offset < data.len() {
         let base = offset;
-        let doors_offset = base + 172;
+        let doors_offset = base + CAR_INFO_FIXED - 2; // doors count sits at 172
         let door_count = usize::try_from(read_i16(doors_offset)?)
             .map_err(|_| "GTA1 car_info door count is negative".to_string())?;
         if door_count > 8 {
@@ -1006,7 +1006,7 @@ pub fn parse_car_infos(data: &[u8]) -> Result<Vec<Gta1CarInfo>, String> {
             cy: read_u8(base + 119)? as i8,
             doors,
         });
-        offset = doors_offset + 2 + door_count * 8;
+        offset = base + CAR_INFO_FIXED + door_count * 8;
     }
     if offset != data.len() {
         return Err(format!(
@@ -1114,6 +1114,64 @@ impl Gta1Style {
         self.cars
             .get(car_index)?
             .sprite_index(&self.sprite_type_bases())
+    }
+
+    /// Number of physical palettes: G24 paged CLUTs (64 per 64 KiB page),
+    /// GRY the single flat 256-colour palette.
+    pub fn palette_count(&self) -> usize {
+        match (&self.g24, &self.gry) {
+            (Some(g24), _) => g24.clut_data.len() / PALETTE_BYTES,
+            (None, Some(_)) => 1,
+            _ => 0,
+        }
+    }
+
+    /// RGB colour of one palette entry. Index 0 is transparent in sprites.
+    pub fn palette_colour(&self, palette: u16, index: u8) -> [u8; 3] {
+        match (&self.g24, &self.gry) {
+            (Some(g24), _) => clut_lookup(&g24.clut_data, palette, index).unwrap_or([0, 0, 0]),
+            (None, Some(gry)) => {
+                let entry = usize::from(index) * 3;
+                match gry.palette.get(entry..entry + 3) {
+                    Some(rgb) => [
+                        scale_6bit_to_8bit(rgb[0]),
+                        scale_6bit_to_8bit(rgb[1]),
+                        scale_6bit_to_8bit(rgb[2]),
+                    ],
+                    None => [0, 0, 0],
+                }
+            }
+            _ => [0, 0, 0],
+        }
+    }
+
+    /// The 256 colours of a physical palette.
+    pub fn palette_rgb(&self, palette: u16) -> Vec<[u8; 3]> {
+        (0..=255u8)
+            .map(|index| self.palette_colour(palette, index))
+            .collect()
+    }
+
+    /// Physical palette numbers referenced by the palette-index table
+    /// (G24). For GRY every sprite/tile uses the one flat palette.
+    pub fn referenced_palettes(&self) -> Vec<u16> {
+        match &self.g24 {
+            Some(g24) => {
+                let mut used = g24.palette_indices.clone();
+                used.sort_unstable();
+                used.dedup();
+                used
+            }
+            None => vec![0],
+        }
+    }
+
+    /// Number of 256-entry remap tables (GRY only; G24 remaps live in the CLUT section).
+    pub fn remap_table_count(&self) -> usize {
+        match &self.gry {
+            Some(gry) => gry.remap_tables.len() / 256,
+            None => 0,
+        }
     }
 
     /// Decode one global sprite into RGBA pixels.
@@ -1327,6 +1385,15 @@ mod tests {
         // Tank (car 28, vtype 14) -> Tank base 942.
         assert_eq!(style.car_sprite_index(28), Some(942));
         assert!(style.decode_sprite(942).unwrap().has_visible_pixels());
+        // Palettes: 24 CLUT pages of 64 = 1536 physical palettes, some referenced.
+        assert_eq!(style.palette_count(), 1536);
+        assert!(!style.referenced_palettes().is_empty());
+        // Sprite 61 uses CLUT 18 -> palette_indices[1564 + 18] = 1204.
+        let g24 = style.g24.as_ref().unwrap();
+        assert_eq!(g24.sprite_palette(18), 1204);
+        let car_colours = style.palette_rgb(1204);
+        assert_eq!(car_colours.len(), 256);
+        assert!(car_colours.iter().any(|c| *c != [0, 0, 0]));
     }
 
     /// Build a minimal synthetic G24 with 4 side tiles + 2 lid tiles.

@@ -42,7 +42,7 @@ fn main() -> eframe::Result {
     };
 
     eframe::run_native(
-        "GTA2 STY Viewer",
+        "GTA Style Viewer",
         options,
         Box::new(move |_cc| Ok(Box::new(App::new(initial_path)))),
     )
@@ -6094,8 +6094,14 @@ fn format_bytes(bytes: usize) -> String {
     }
 }
 
+/// Read an environment variable, preferring the new `GTA_STYLE_VIEWER_*`
+/// name and falling back to the legacy `STY_VIEWER_*` name.
+fn env_var(new_name: &str, old_name: &str) -> Option<std::ffi::OsString> {
+    std::env::var_os(new_name).or_else(|| std::env::var_os(old_name))
+}
+
 fn config_file() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("STY_VIEWER_CONFIG") {
+    if let Some(path) = env_var("GTA_STYLE_VIEWER_CONFIG", "STY_VIEWER_CONFIG") {
         return Some(PathBuf::from(path));
     }
 
@@ -6109,7 +6115,7 @@ fn config_file() -> Option<PathBuf> {
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")));
 
-    base.map(|base| base.join("sty-viewer").join("last-file"))
+    base.map(|base| base.join("gta-style-viewer").join("last-file"))
 }
 
 fn restore_last_path() -> Option<PathBuf> {
@@ -6406,7 +6412,7 @@ mod ui_tests {
     #[test]
     fn writes_exported_png_files() {
         let directory =
-            std::env::temp_dir().join(format!("sty-viewer-png-test-{}", std::process::id()));
+            std::env::temp_dir().join(format!("gta-style-viewer-png-test-{}", std::process::id()));
         let path = directory.join("export.png");
         std::fs::create_dir_all(&directory).unwrap();
 
@@ -6420,7 +6426,7 @@ mod ui_tests {
     #[test]
     fn writes_exported_bmp_files() {
         let directory =
-            std::env::temp_dir().join(format!("sty-viewer-bmp-test-{}", std::process::id()));
+            std::env::temp_dir().join(format!("gta-style-viewer-bmp-test-{}", std::process::id()));
         let path = directory.join("export.bmp");
         std::fs::create_dir_all(&directory).unwrap();
 
@@ -6453,12 +6459,12 @@ mod ui_tests {
     #[test]
     fn remembers_and_restores_the_last_file() {
         let directory =
-            std::env::temp_dir().join(format!("sty-viewer-test-{}", std::process::id()));
+            std::env::temp_dir().join(format!("gta-style-viewer-test-{}", std::process::id()));
         let config = directory.join("last-file");
         let sty = directory.join("example.sty");
         std::fs::create_dir_all(&directory).unwrap();
         std::fs::write(&sty, synthetic_sty()).unwrap();
-        std::env::set_var("STY_VIEWER_CONFIG", &config);
+        std::env::set_var("GTA_STYLE_VIEWER_CONFIG", &config);
 
         remember_last_path(&sty);
         assert_eq!(restore_last_path(), Some(sty.clone()));
@@ -6467,7 +6473,7 @@ mod ui_tests {
         assert_eq!(app.loaded_path, Some(sty));
         assert!(app.sty.is_some());
 
-        std::env::remove_var("STY_VIEWER_CONFIG");
+        std::env::remove_var("GTA_STYLE_VIEWER_CONFIG");
         std::fs::remove_dir_all(&directory).unwrap();
     }
 

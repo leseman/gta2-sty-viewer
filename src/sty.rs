@@ -2852,13 +2852,18 @@ pub(crate) fn synthetic_ps1() -> Vec<u8> {
 mod tests {
     use super::*;
 
-    /// Parse the PlayStation files from `STY_VIEWER_PS1_DATA` when the
-    /// variable points at a directory with PS1 city style files. The
-    /// repository never contains game data, so the test passes when the
-    /// variable is unset or the directory holds no `.sty` files.
+    /// Parse the PlayStation files from `GTA_STYLE_VIEWER_PS1_DATA` (or the
+    /// legacy `STY_VIEWER_PS1_DATA`) when the variable points at a directory
+    /// with PS1 city style files. The repository never contains game data, so
+    /// the test passes when the variable is unset or the directory holds no
+    /// `.sty` files.
     #[test]
     fn parses_local_playstation_files_when_available() {
-        let Ok(directory) = std::env::var("STY_VIEWER_PS1_DATA") else {
+        let Some(directory) = crate::env_var("GTA_STYLE_VIEWER_PS1_DATA", "STY_VIEWER_PS1_DATA")
+        else {
+            return;
+        };
+        let Ok(directory) = directory.into_string() else {
             return;
         };
         let Ok(entries) = std::fs::read_dir(&directory) else {

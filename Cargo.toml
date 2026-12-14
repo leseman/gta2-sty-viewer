@@ -1,8 +1,8 @@
 [package]
-name = "sty-viewer"
-version = "0.1.0"
+name = "gta-style-viewer"
+version = "0.2.0"
 edition = "2021"
-description = "A small viewer for GTA2 STY style files, with support for the frontend fstyle.sty"
+description = "A viewer for GTA1 and GTA2 style files: GTA2 .sty (PC + PlayStation), GTA1 .g24/.gry styles and .fon fonts"
 license = "MIT"
 publish = false
 

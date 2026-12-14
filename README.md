@@ -1,24 +1,30 @@
-# GTA2 STY Viewer
+# GTA Style Viewer
 
-A standalone viewer for GTA2 `.sty` style files. It also supports the infamous
-`fstyle.sty`, the frontend style file that generic STY viewers reject because
-it has no tiles, cars or map sections and uses a different font layout. It
-also opens the PlayStation city styles (`BIL.STY`, `STE.STY` and `WIL.STY`
-from the PS1 discs), whose table layout, 4-bit pixels, mirrored car sprites
-and image-based car deltas differ from the PC files. GTA1 `.g24` and `.gry`
-style files (`style001-003.g24` / `.gry`) are supported too, showing the
-decoded 64×64 side and lid tiles. GTA1 `.fon` font files (`street1.fon`,
-`pager1.fon`, `big1.fon`, ...) are supported as well — glyph grid, live text
-preview and export — and the `cut*` / `f_city*` `.fon` image sets show as an
-image grid.
+A standalone viewer for the style files of **Grand Theft Auto 1** and
+**Grand Theft Auto 2**:
 
-> **No game data is included in this repository.** You must own a copy of GTA2
-> (or GTA1) and point the viewer at your own style file. The `.gitignore`
-> deliberately excludes `.sty`, `.g24`, `.gry`, `.fon`, `.gmp`, `.scr`, `.gxt`,
-> audio, movie and other game assets.
+- **GTA2 `.sty`** PC files, including the infamous `fstyle.sty` frontend file
+  that generic STY viewers reject because it has no tiles, cars or map
+  sections and uses a different font layout;
+- **GTA2 PlayStation city styles** (`BIL.STY`, `STE.STY`, `WIL.STY` from the
+  PS1 discs), whose table layout, 4-bit pixels, mirrored car sprites and
+  image-based car deltas differ from the PC files;
+- **GTA1 `.g24`** (24-bit) and **`.gry`** (8-bit) style files
+  (`style001-003.g24` / `.gry`), showing the decoded 64×64 side and lid
+  tiles;
+- **GTA1 `.fon`** font files (`street1.fon`, `pager1.fon`, `big1.fon`, ...),
+  with glyph grid, live text preview and export — and the `cut*` / `f_city*`
+  `.fon` image sets (cutscene frames, city-select icons), shown as an image
+  grid.
+
+> **No game data is included in this repository.** You must own a copy of
+> GTA1 and/or GTA2 and point the viewer at your own style files. The
+> `.gitignore` deliberately excludes `.sty`, `.g24`, `.gry`, `.fon`, `.gmp`,
+> `.scr`, `.gxt`, audio, movie and other game assets.
 
 ## Features
 
+### GTA2 `.sty` files
 
 - load a `.sty` file from the command line, a path field, a native file
   browser, or drag-and-drop;
@@ -33,13 +39,6 @@ image grid.
   offset, palette and zoomed preview for each sprite;
 - browse the 992 city-style tiles in `wil.sty`, `ste.sty` and `bil.sty`, with
   the correct paged tile decoding, per-tile palettes and a zoomed inspector;
-- open GTA1 `.g24` (24-bit) and `.gry` (8-bit) style files and browse their
-  decoded 64×64 side and lid tiles (slots 0–255 side, 256+ lid), with a
-  zoomed inspector and PNG/BMP export;
-- open GTA1 `.fon` font files and browse the glyph grid (glyph 0 = `'!'`),
-  inspect and export individual glyphs or a whole sheet, and render a live
-  text preview with the original bitmap font; the `cut*` / `f_city*` `.fon`
-  image sets are shown as an image grid in the Tiles tab;
 - open the PlayStation city styles (`BIL.STY`, `STE.STY`, `WIL.STY`) as well:
   their tables, 4-bit pixels, 8-bit mirrored car sprites, 32×32 tiles with
   their own palettes, per-sprite palettes and image-based car deltas are
@@ -88,6 +87,22 @@ A `.sty` file is detected by its layout: PC files start with the `GBST`
 header, PlayStation files are recognised by their end-of-tables marker. The
 tabs, exports, filters and delta controls behave the same for both.
 
+### GTA1 `.g24` / `.gry` style files
+
+- browse the decoded 64×64 side and lid tiles (slots 0–255 side, 256+ lid),
+  with a zoomed inspector and PNG/BMP export;
+- `.g24` (24-bit CLUTs) and `.gry` (8-bit palette with 6-bit VGA colours,
+  scaled to 8-bit) are both supported; the overview shows the style header
+  inventory.
+
+### GTA1 `.fon` font / image files
+
+- browse the glyph grid (glyph 0 = `'!'` = 0x21), inspect and export
+  individual glyphs or a whole sheet;
+- render a live text preview with the original bitmap font and export it;
+- the `cut*` / `f_city*` / `c_alley*` `.fon` image sets are detected and shown
+  as an image grid in the Tiles tab.
+
 ## Requirements
 
 - Rust (stable)
@@ -102,36 +117,40 @@ From this directory:
 ```sh
 cargo run --release -- "/path/to/GTA2/data/fstyle.sty"
 
+# GTA1 examples:
+cargo run --release -- "/path/to/GTA1/Game/gtadata/style001.g24"
+cargo run --release -- "/path/to/GTA1/Game/gtadata/street1.fon"
+
 # or use the convenience wrapper
-./view-sty "/path/to/GTA2/data/fstyle.sty"
+./view-style "/path/to/GTA2/data/fstyle.sty"
 ```
 
 Or build the binary and run it directly:
 
 ```sh
 cargo build --release
-./target/release/sty-viewer "/path/to/GTA2/data/fstyle.sty"
+./target/release/gta-style-viewer "/path/to/GTA2/data/fstyle.sty"
 ```
 
 Install it once into `~/.cargo/bin`:
 
 ```sh
 cargo install --path . --locked
-sty-viewer "/path/to/GTA2/data/fstyle.sty"
+gta-style-viewer "/path/to/GTA2/data/fstyle.sty"
 ```
 
 If `~/.cargo/bin` is not on your `PATH` (as on the development Mac), use the
 full path or add Cargo's bin directory to the shell:
 
 ```sh
-~/.cargo/bin/sty-viewer "/path/to/GTA2/data/fstyle.sty"
+~/.cargo/bin/gta-style-viewer "/path/to/GTA2/data/fstyle.sty"
 
 # or, for the current shell:
 export PATH="$HOME/.cargo/bin:$PATH"
 ```
 
 You can also launch it without an argument, type a path into the field at the
-top, choose **Browse…**, or drag a `.sty` file onto the window. If a local
+top, choose **Browse…**, or drag a style file onto the window. If a local
 `data/fstyle.sty` exists, the viewer loads it automatically when no argument is
 given.
 
@@ -139,41 +158,45 @@ The viewer remembers the last file it loaded successfully and opens it again on
 the next launch. The remembered path is stored in the platform configuration
 directory:
 
-- macOS: `~/Library/Application Support/sty-viewer/last-file`
-- Linux: `$XDG_CONFIG_HOME/sty-viewer/last-file`, or `~/.config/...`
-- Windows: `%APPDATA%\sty-viewer\last-file`
+- macOS: `~/Library/Application Support/gta-style-viewer/last-file`
+- Linux: `$XDG_CONFIG_HOME/gta-style-viewer/last-file`, or `~/.config/...`
+- Windows: `%APPDATA%\gta-style-viewer\last-file`
 
-Set `STY_VIEWER_CONFIG` to a file path to override that location. A command-line
-argument always takes priority over the remembered file.
+Set `GTA_STYLE_VIEWER_CONFIG` to a file path to override that location (the
+legacy `STY_VIEWER_CONFIG` name is still accepted). A command-line argument
+always takes priority over the remembered file.
 
 ## Exporting images
 
 The Fonts, Sprites, Vehicles, Tiles and Text tabs can export their current
 sheet, image or preview as PNG or BMP. Font and sprite sheets also offer
 transparent, white, black or magenta backgrounds. Individual glyphs, sprites,
-vehicles and tiles can be saved from their inspectors, and the Palettes tab
-exports the current virtual or physical palette as a PNG swatch image. Use
-**Show palette** in an inspector to jump straight to the palette used by that
-glyph, sprite or tile.
+vehicles, tiles and FON entries can be saved from their inspectors, and the
+Palettes tab exports the current virtual or physical palette as a PNG swatch
+image. Use **Show palette** in an inspector to jump straight to the palette
+used by that glyph, sprite or tile.
 
 Exports go wherever you choose in the save dialog. They are not part of the
-repository and never modify the `.sty` file.
+repository and never modify the source file.
 
 ## Data policy
 
 This is a code-only project. Game files are never committed:
 
 - `data/` is ignored.
-- STY, GMP, SCR, GXT, SDT/RAW, WAV and BIK files are ignored by extension.
+- STY, G24, GRY, FON, GMP, SCR, GXT, SDT/RAW, WAV and BIK files are ignored by
+  extension.
 - Put your own game files anywhere outside this repository.
 - The viewer only reads the file you point it at.
 
 ## Credits
 
-The STY format parser was purely developed for research purposes. Most current STY viewers cannot
-handle the fstyle.sty file format, this one does.
+The STY format parser was purely developed for research purposes. Most current
+STY viewers cannot handle the fstyle.sty file format, this one does. The GTA1
+G24/GRY/FON parsers follow the DMA CityScape Data Structure spec and the
+Carnage3D reference implementation.
 
-GTA2 is a trademark of Take-Two Interactive. This is an unofficial
+GTA1 and GTA2 are trademarks of Take-Two Interactive. This is an unofficial
 reverse-engineering and preservation tool and is not affiliated with Rockstar
 Games or DMA Design.
 

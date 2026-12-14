@@ -1,10 +1,12 @@
-# STY Viewer — project plan
+# GTA Style Viewer — project plan
 
-A separate, standalone project for viewing GTA2 `.sty` files, with first-class
-support for the frontend file `fstyle.sty`.
+A standalone project for viewing the style files of GTA1 and GTA2: GTA2 `.sty`
+files (PC `GBST` and PlayStation, with first-class support for the frontend
+`fstyle.sty`), GTA1 `.g24`/`.gry` style files, and GTA1 `.fon` fonts/image
+sets.
 
-The repository contains **no GTA2 game data**. The user supplies the path to
-their own copy of `fstyle.sty` (or another `.sty` file).
+The repository contains **no game data**. The user supplies the path to their
+own files (e.g. `fstyle.sty`, `style001.g24`, `street1.fon`).
 
 ## Scope
 
@@ -212,7 +214,7 @@ for this file.
 - [x] Show the PlayStation table inventory in the overview and format-aware
       labels; keep `fstyle.sty` and the PC city styles working as before.
 - [x] Test with a synthetic PlayStation file and, when the user points
-      `STY_VIEWER_PS1_DATA` at their own files, against the real ones.
+      `GTA_STYLE_VIEWER_PS1_DATA` at their own files, against the real ones.
 
 ### Phase 13 — GTA1 G24/GRY styles (done)
 
@@ -227,14 +229,14 @@ for this file.
       counts, atlas slots, file size, format label).
 - [x] GRY palette is 6-bit VGA DAC, scaled to 8-bit with bit replication.
 - [x] Tests: synthetic G24/GRY round-trip, retail `style001-003.g24/.gry`
-      via `STY_VIEWER_GTA1_DATA`, UI smoke test for the GTA1 Tiles/Overview
+      via `GTA_STYLE_VIEWER_GTA1_DATA`, UI smoke test for the GTA1 Tiles/Overview
       tabs.
 
 ### Phase 14 — GTA1 FON fonts and image sets (done)
 
 - [x] `src/fon.rs`: FON parser (u8 count, u8 height, per-entry u8 width +
       pixels, 768-byte 8-bit RGB palette), validated byte-exact against all
-      67 retail `.fon` files via `STY_VIEWER_GTA1_DATA`.
+      67 retail `.fon` files via `GTA_STYLE_VIEWER_GTA1_DATA`.
 - [x] Detection in `load_path` after STY and G24/GRY; `.fon` in the Open
       dialog filters.
 - [x] Text fonts (`street1`, `pager1`, `big1`, ...): Fonts tab shows the
@@ -246,14 +248,23 @@ for this file.
       grid with inspector and export.
 - [x] UI smoke tests for FON font and image-set tabs.
 
+### Phase 15 — rename + version bump (done)
+
+- [x] Project renamed to **GTA Style Viewer**: package `gta-style-viewer`
+      (v0.2.0), window title "GTA Style Viewer", wrapper `view-style`.
+- [x] Env vars renamed to `GTA_STYLE_VIEWER_CONFIG` / `GTA_STYLE_VIEWER_PS1_DATA`
+      / `GTA_STYLE_VIEWER_GTA1_DATA`, with the legacy `STY_VIEWER_*` names still
+      accepted as fallbacks. Config dir is now `gta-style-viewer/last-file`.
+- [x] README and PLAN rewritten for the GTA1 + GTA2 scope.
+
 ## Data policy and `.gitignore`
 
 The following are ignored: `/data/`, `*.sty`, `*.gmp`, `*.g24`, `*.gry`,
 `*.fon`, `*.scr`, `*.gxt`, `*.sdt`, `*.raw`, `*.wav`, `*.bik`, plus
 `/target/` and editor state.
 
-Never commit a file from a GTA2 installation. The viewer reads the user's own
-file from an arbitrary path.
+Never commit a file from a GTA1/GTA2 installation. The viewer reads the user's
+own file from an arbitrary path.
 
 ## Local run acceptance
 
@@ -265,7 +276,7 @@ cargo check --all-targets
 cargo clippy --all-targets -- -D warnings
 cargo test
 cargo build --release
-./target/release/sty-viewer "/path/to/GTA2/data/fstyle.sty"
+./target/release/gta-style-viewer "/path/to/GTA2/data/fstyle.sty"
 ```
 
 Also verify the installed binary works outside the repository:
@@ -273,12 +284,13 @@ Also verify the installed binary works outside the repository:
 ```sh
 cargo install --path . --locked
 cd ~
-sty-viewer "/path/to/GTA2/data/fstyle.sty"
+gta-style-viewer "/path/to/GTA2/data/fstyle.sty"
 ```
 
 ## GitHub checklist
 
-The repository is initialized and published as a public GitHub repository:
+The repository is initialized and published as a public GitHub repository
+(the remote URL still uses the original `gta2-sty-viewer` name):
 
 ```text
 https://github.com/leseman/gta2-sty-viewer

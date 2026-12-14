@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Run the viewer from the source tree.
+#
+# Usage:
+#   ./view-style "/path/to/GTA2/data/fstyle.sty"
+#   ./view-style "/path/to/GTA1/Game/gtadata/style001.g24"
+#   ./view-style                    # uses data/fstyle.sty if it exists locally
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")"
+
+if [ "$#" -eq 0 ] && [ -f data/fstyle.sty ]; then
+    set -- data/fstyle.sty
+fi
+
+exec cargo run --release --bin gta-style-viewer -- "$@"

@@ -228,7 +228,8 @@ mod tests {
 
     #[test]
     fn local_fon_files_parse_when_test_data_is_set() {
-        let Some(root) = std::env::var_os("STY_VIEWER_GTA1_DATA") else {
+        let Some(root) = crate::env_var("GTA_STYLE_VIEWER_GTA1_DATA", "STY_VIEWER_GTA1_DATA")
+        else {
             return;
         };
         let root = std::path::PathBuf::from(root);

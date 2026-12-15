@@ -1216,9 +1216,7 @@ impl App {
                 let gta1_loaded = self.gta1.is_some();
                 let fon_loaded = self.fon.is_some();
                 let fon_images = self.fon.as_ref().is_some_and(|f| f.is_image_set());
-                if !gta1_loaded && !fon_loaded {
-                    ui.selectable_value(&mut self.tab, Tab::Fonts, "Fonts");
-                } else if fon_loaded && !fon_images {
+                if (!gta1_loaded && !fon_loaded) || (fon_loaded && !fon_images) {
                     ui.selectable_value(&mut self.tab, Tab::Fonts, "Fonts");
                 }
                 if !fon_loaded {
@@ -2180,10 +2178,7 @@ impl App {
             ui.label("No sprite selected.");
             return;
         };
-        let (category, base) = gta1
-            .sprite_type_of(index)
-            .map(|(category, base)| (category, base))
-            .unwrap_or((usize::MAX, 0));
+        let (category, base) = gta1.sprite_type_of(index).unwrap_or((usize::MAX, 0));
         let category_name = gta1::GTA1_SPRITE_TYPE_NAMES
             .get(category)
             .copied()
